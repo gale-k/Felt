@@ -1,1 +1,22 @@
 # Felt
+
+**Life, as it feels.**
+
+Felt is a private, offline SwiftUI journal and wellbeing tracker for iPhone, iPad and Mac. Log a mood in a few taps, keep a note on its own, or add emotions, activities and measurements. Lately holds your journal and its history. Trace looks back over recorded mood, and Grow holds daily habits.
+
+## Getting started
+
+Open `Felt.xcodeproj` and select the shared **Felt** scheme. Choose an iPhone or iPad simulator, My Mac or a signed iPhone destination. The initial development baseline is Xcode 27.0. The deployment targets are iOS and iPadOS 18 and macOS 15. The app has no external package dependencies.
+
+The app begins with a starter tracking library and an empty journal. Use Settings to edit definitions, choose a mood icon style and configure Today. Changing a definition leaves already recorded observations readable with their historical details.
+
+For iPhone installation, use Xcode automatic development signing for `com.galek.felt` with a team and development profile that include the phone. See the local [verification procedures](docs/TESTING.md).
+
+## Project notes
+
+- [Complete requirements](docs/REQUIREMENTS.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Design](docs/DESIGN.md)
+- [Implementation checklist](docs/IMPLEMENTATION.md)
+- [Decisions](docs/DECISIONS.md)
+- [Known limits and open work](docs/KNOWN_ISSUES.md)

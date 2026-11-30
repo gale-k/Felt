@@ -1,0 +1,335 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXContainerItemProxy section */
+		FE1700000000000000000070 /* Felt unit test host proxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = FE1700000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = FE1700000000000000000010;
+			remoteInfo = Felt;
+		};
+		FE1700000000000000000071 /* Felt UI test host proxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = FE1700000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = FE1700000000000000000010;
+			remoteInfo = Felt;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		FE1700000000000000000030 /* Felt.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Felt.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		FE1700000000000000000031 /* FeltTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = FeltTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		FE1700000000000000000032 /* FeltUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = FeltUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		FE1700000000000000000020 /* Felt */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Felt; sourceTree = "<group>"; };
+		FE1700000000000000000021 /* FeltTests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = FeltTests; sourceTree = "<group>"; };
+		FE1700000000000000000022 /* FeltUITests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = FeltUITests; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		FE1700000000000000000041 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		FE1700000000000000000044 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		FE1700000000000000000047 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		FE1700000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				FE1700000000000000000020 /* Felt */,
+				FE1700000000000000000021 /* FeltTests */,
+				FE1700000000000000000022 /* FeltUITests */,
+				FE1700000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		FE1700000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				FE1700000000000000000030 /* Felt.app */,
+				FE1700000000000000000031 /* FeltTests.xctest */,
+				FE1700000000000000000032 /* FeltUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		FE1700000000000000000010 /* Felt */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FE1700000000000000000051 /* Build configuration list for PBXNativeTarget "Felt" */;
+			buildPhases = (
+				FE1700000000000000000040 /* Sources */,
+				FE1700000000000000000041 /* Frameworks */,
+				FE1700000000000000000042 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (FE1700000000000000000020 /* Felt */,);
+			name = Felt;
+			packageProductDependencies = ();
+			productName = Felt;
+			productReference = FE1700000000000000000030 /* Felt.app */;
+			productType = "com.apple.product-type.application";
+		};
+		FE1700000000000000000011 /* FeltTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FE1700000000000000000052 /* Build configuration list for PBXNativeTarget "FeltTests" */;
+			buildPhases = (
+				FE1700000000000000000043 /* Sources */,
+				FE1700000000000000000044 /* Frameworks */,
+				FE1700000000000000000045 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = (FE1700000000000000000072 /* Felt test host */,);
+			fileSystemSynchronizedGroups = (FE1700000000000000000021 /* FeltTests */,);
+			name = FeltTests;
+			packageProductDependencies = ();
+			productName = FeltTests;
+			productReference = FE1700000000000000000031 /* FeltTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		FE1700000000000000000012 /* FeltUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FE1700000000000000000053 /* Build configuration list for PBXNativeTarget "FeltUITests" */;
+			buildPhases = (
+				FE1700000000000000000046 /* Sources */,
+				FE1700000000000000000047 /* Frameworks */,
+				FE1700000000000000000048 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = (FE1700000000000000000073 /* Felt app under test */,);
+			fileSystemSynchronizedGroups = (FE1700000000000000000022 /* FeltUITests */,);
+			name = FeltUITests;
+			packageProductDependencies = ();
+			productName = FeltUITests;
+			productReference = FE1700000000000000000032 /* FeltUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		FE1700000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					FE1700000000000000000010 = { CreatedOnToolsVersion = 27.0; };
+					FE1700000000000000000011 = { CreatedOnToolsVersion = 27.0; TestTargetID = FE1700000000000000000010; };
+					FE1700000000000000000012 = { CreatedOnToolsVersion = 27.0; TestTargetID = FE1700000000000000000010; };
+				};
+			};
+			buildConfigurationList = FE1700000000000000000050 /* Build configuration list for PBXProject "Felt" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base,);
+			mainGroup = FE1700000000000000000002;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = FE1700000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				FE1700000000000000000010 /* Felt */,
+				FE1700000000000000000011 /* FeltTests */,
+				FE1700000000000000000012 /* FeltUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		FE1700000000000000000042 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		FE1700000000000000000045 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		FE1700000000000000000048 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		FE1700000000000000000040 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		FE1700000000000000000043 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		FE1700000000000000000046 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		FE1700000000000000000072 /* Felt test host */ = {isa = PBXTargetDependency; target = FE1700000000000000000010 /* Felt */; targetProxy = FE1700000000000000000070 /* Felt unit test host proxy */; };
+		FE1700000000000000000073 /* Felt app under test */ = {isa = PBXTargetDependency; target = FE1700000000000000000010 /* Felt */; targetProxy = FE1700000000000000000071 /* Felt UI test host proxy */; };
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		FE1700000000000000000060 /* Debug project settings */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = YL2NUZBA69;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		FE1700000000000000000061 /* Release project settings */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = YL2NUZBA69;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		FE1700000000000000000062 /* Debug app settings */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 1;
+				"ENABLE_APP_SANDBOX[sdk=macosx*]" = YES;
+				"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Felt;
+				"INFOPLIST_KEY_LSApplicationCategoryType[sdk=macosx*]" = "public.app-category.lifestyle";
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphone*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphone*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphone*]" = YES;
+				"INFOPLIST_KEY_UISupportedInterfaceOrientations[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				"INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "$(inherited) @executable_path/../Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.galek.felt;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Debug;
+		};
+		FE1700000000000000000063 /* Release app settings */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 1;
+				"ENABLE_APP_SANDBOX[sdk=macosx*]" = YES;
+				"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Felt;
+				"INFOPLIST_KEY_LSApplicationCategoryType[sdk=macosx*]" = "public.app-category.lifestyle";
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphone*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphone*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphone*]" = YES;
+				"INFOPLIST_KEY_UISupportedInterfaceOrientations[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				"INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "$(inherited) @executable_path/../Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.galek.felt;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Release;
+		};
+		FE1700000000000000000064 /* Debug unit test settings */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.galek.felt.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Felt.app/Felt";
+				"TEST_HOST[sdk=macosx*]" = "$(BUILT_PRODUCTS_DIR)/Felt.app/Contents/MacOS/Felt";
+			};
+			name = Debug;
+		};
+		FE1700000000000000000065 /* Release unit test settings */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.galek.felt.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Felt.app/Felt";
+				"TEST_HOST[sdk=macosx*]" = "$(BUILT_PRODUCTS_DIR)/Felt.app/Contents/MacOS/Felt";
+			};
+			name = Release;
+		};
+		FE1700000000000000000066 /* Debug UI test settings */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.galek.felt.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_TARGET_NAME = Felt;
+			};
+			name = Debug;
+		};
+		FE1700000000000000000067 /* Release UI test settings */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.galek.felt.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_TARGET_NAME = Felt;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		FE1700000000000000000050 /* Build configuration list for PBXProject "Felt" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (FE1700000000000000000060, FE1700000000000000000061,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FE1700000000000000000051 /* Build configuration list for PBXNativeTarget "Felt" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (FE1700000000000000000062, FE1700000000000000000063,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FE1700000000000000000052 /* Build configuration list for PBXNativeTarget "FeltTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (FE1700000000000000000064, FE1700000000000000000065,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FE1700000000000000000053 /* Build configuration list for PBXNativeTarget "FeltUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (FE1700000000000000000066, FE1700000000000000000067,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = FE1700000000000000000001 /* Project object */;
+}
