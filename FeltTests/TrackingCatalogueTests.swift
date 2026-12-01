@@ -28,6 +28,24 @@ struct TrackingCatalogueTests {
         "Measurements": "Sleep quality|Energy|Stress|Pain|Anxiety|Motivation|Focus|Productivity|Fatigue|Appetite|Confidence|Social energy|Irritability|Overall wellbeing|Sleep duration|Study duration|Exercise duration|Screen time|Steps|Caffeine|Flow focus",
     ]
 
+    @Test func iconCollectionsKeepStarterChoicesAndUseDistinctAvailableGlyphs() {
+        let collections = TrackingIconCollection.all
+        let symbols = collections.flatMap(\.symbols)
+        let emoji = collections.flatMap(\.emoji)
+        let starterSymbols = StarterDefinitions.all.filter {
+            $0.content.kind == .emotion || $0.content.kind == .activity
+        }.map { $0.content.icon } + StarterDefinitions.groups.map { $0.content.icon }
+
+        // A typo would silently hide a choice at runtime, so check the source lists.
+        #expect(symbols.filter { !TrackingIcon.hasSymbol($0) }.isEmpty)
+        #expect(emoji.filter { $0.count != 1 || !TrackingIcon.isEmoji($0) }.isEmpty)
+        #expect(Set(symbols).count == symbols.count)
+        #expect(Set(emoji).count == emoji.count)
+        #expect(Set(collections.map(\.id)).count == collections.count)
+        #expect(collections.allSatisfy { $0.symbols.count >= 3 && $0.emoji.count >= 3 })
+        #expect(Set(starterSymbols).subtracting(symbols).isEmpty)
+    }
+
     @Test func everyRequiredLabelHasAValidIconAndAnAvailablePlacement() throws {
         let catalogue = StarterTrackingCatalogue.bundled
         let container = try FeltStore.makeContainer(inMemory: true)

@@ -276,6 +276,54 @@ final class FeltUITests: XCTestCase {
     }
 
     @MainActor
+    func testThemedIconPickerBrowsesSearchesAndSavesChoices() {
+        let app = launchWithEmptyJournal(arguments: ["-felt.appearance", "light"])
+        activate(element("navigation.settings", in: app))
+        let library = app.buttons["Tracking library"].firstMatch
+        reveal(library, in: app)
+        activate(library)
+        activate(app.buttons["Activities"].firstMatch)
+        let definition = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Friends")).firstMatch
+        activate(definition)
+
+        let iconField = element("tracking.icon.field", in: app)
+        activate(iconField)
+        let moon = element("tracking.icon.collection.Moon & Stars", in: app)
+        XCTAssertTrue(moon.waitForExistence(timeout: 8))
+        attachScreen("Themed symbol collections")
+        activate(moon)
+        let crescentID = "tracking.icon.moonphase.waxing.crescent"
+        activate(element(crescentID, in: app))
+        XCTAssertTrue(iconField.waitForExistence(timeout: 8))
+        XCTAssertEqual(iconField.value as? String, "moonphase.waxing.crescent")
+
+        // Search spans every collection and accepts exact names outside the curated list.
+        activate(iconField)
+        let search = element("tracking.symbol.search", in: app)
+        activate(search)
+        search.typeText("waxing crescent")
+        XCTAssertTrue(element(crescentID, in: app).waitForExistence(timeout: 8))
+        XCTAssertTrue(element(crescentID, in: app).isSelected)
+        activate(app.buttons["Clear search"])
+        search.typeText("paperplane.fill")
+        XCTAssertTrue(element("tracking.icon.paperplane.fill", in: app).waitForExistence(timeout: 8))
+        activate(app.buttons["Cancel"].firstMatch)
+
+        activate(iconField)
+        activate(app.buttons["Emoji"].firstMatch)
+        activate(element("tracking.icon.collection.Botanicals", in: app))
+        activate(element("tracking.icon.🍄", in: app))
+        XCTAssertTrue(iconField.waitForExistence(timeout: 8))
+        XCTAssertEqual(iconField.value as? String, "🍄")
+        activate(app.buttons["Save"].firstMatch)
+
+        // Reopen the saved definition in the library to check the chosen value.
+        activate(definition)
+        XCTAssertTrue(iconField.waitForExistence(timeout: 8))
+        XCTAssertEqual(iconField.value as? String, "🍄")
+    }
+
+    @MainActor
     func testSelectionStylesAreIndependentlyConfigurable() {
         let app = launchWithEmptyJournal(arguments: ["-felt.appearance", "dark"])
         activate(element("navigation.settings", in: app))

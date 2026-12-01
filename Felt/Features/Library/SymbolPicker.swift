@@ -1,8 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// A curated grid covers the starter catalogue and common alternatives. An exact
-/// system name can also be previewed even when it isn't in a curated section.
+/// Browse coordinated collections or search the entire symbol catalogue by name.
 struct SymbolPicker: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -16,35 +15,22 @@ struct SymbolPicker: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Picker("Icon type", selection: $emojiMode) {
-                        Text("SF Symbols").tag(false)
-                        Text("Emoji").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    if emojiMode { emojiOptions } else { symbols }
+            pickerPage("Choose an icon") {
+                Picker("Icon type", selection: $emojiMode) {
+                    Text("SF Symbols").tag(false)
+                    Text("Emoji").tag(true)
                 }
-                .padding(18)
-                .frame(maxWidth: 640)
-                .frame(maxWidth: .infinity)
+                .pickerStyle(.segmented)
+                if emojiMode {
+                    emojiInput
+                    collections
+                } else {
+                    symbolSearch
+                }
             }
-            .background(FeltTheme.canvas)
-            .navigationTitle("Choose an icon")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button("Import Image", systemImage: "photo") { importing = true }
-                        Button("Use Default", systemImage: "arrow.uturn.backward") { choose("") }
-                    } label: {
-                        Label("Icon options", systemImage: "ellipsis.circle")
-                    }
                 }
             }
         }
@@ -67,67 +53,174 @@ struct SymbolPicker: View {
         #endif
     }
 
-    private var symbols: some View {
-        let search = term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let matches = Self.catalogue.map { category in
-            (category.title, category.icons.filter {
-                search.isEmpty || $0.localizedStandardContains(search)
-                    || $0.replacingOccurrences(of: ".", with: " ").localizedStandardContains(search)
-            })
+    private func pickerPage<Content: View>(
+        _ title: String, @ViewBuilder content: () -> Content
+    ) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18, content: content)
+                .padding(18)
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
         }
-        let exact = TrackingIcon.hasSymbol(search) && !matches.contains { $0.1.contains(search) }
-        return VStack(alignment: .leading, spacing: 17) {
-            HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(FeltTheme.mutedInk)
+        .background(FeltTheme.canvas)
+        .navigationTitle(title)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .scrollDismissesKeyboard(.interactively)
+        #endif
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button("Import Image", systemImage: "photo") { importing = true }
+                    Button("Use Default", systemImage: "arrow.uturn.backward") { choose("") }
+                } label: {
+                    Label("Icon options", systemImage: "ellipsis.circle")
+                }
+            }
+        }
+    }
+
+    private var symbolSearch: some View {
+        let search = term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(FeltTheme.mutedInk)
+                    .accessibilityHidden(true)
                 TextField("Search symbols", text: $term)
                     .textFieldStyle(.plain)
                     .accessibilityIdentifier("tracking.symbol.search")
-            }
-            .padding(10)
-            .background(FeltTheme.surface, in: .rect(cornerRadius: 10))
-            if exact {
-                iconGrid("Exact system symbol", icons: [search])
-            }
-            ForEach(matches.filter { !$0.1.isEmpty }, id: \.0) { title, icons in
-                iconGrid(title, icons: icons)
-            }
-            if !exact && matches.allSatisfy({ $0.1.isEmpty }) {
-                ContentUnavailableView.search(text: search)
-            }
-        }
-    }
-
-    private var emojiOptions: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                TextField("Enter an emoji", text: $emoji)
-                    .textFieldStyle(.roundedBorder)
-                Button("Use Emoji") { choose(emoji) }
-                    .disabled(emoji.count != 1 || !TrackingIcon.isEmoji(emoji))
-            }
-            iconGrid("Emoji", icons: ["😊", "😌", "✨", "💛", "🌿", "🌧️", "📚", "☕️", "🎨", "🎧", "🏃", "😴"])
-        }
-    }
-
-    private func iconGrid(_ title: String, icons: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 68 : 48), spacing: 8)], spacing: 8) {
-                ForEach(icons, id: \.self) { icon in
-                    Button { choose(icon) } label: {
-                        TrackingIcon(value: icon)
-                            .font(.title3)
-                            .frame(maxWidth: .infinity, minHeight: 46)
-                            .background(selection == icon ? FeltTheme.identityWash : FeltTheme.surface,
-                                        in: .rect(cornerRadius: 10))
+                if !term.isEmpty {
+                    Button {
+                        term = ""
+                    } label: {
+                        Label("Clear search", systemImage: "xmark.circle.fill")
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(FeltTheme.identity)
-                    .accessibilityLabel(icon.replacingOccurrences(of: ".", with: " "))
-                    .accessibilityAddTraits(selection == icon ? .isSelected : [])
-                    .help(icon)
+                    .foregroundStyle(FeltTheme.mutedInk)
                 }
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background(FeltTheme.surface, in: .rect(cornerRadius: 10))
+            if search.isEmpty {
+                collections
+            } else {
+                searchResults(for: search)
+            }
+        }
+    }
+
+    private func searchResults(for query: String) -> some View {
+        let matches = TrackingIconCollection.available.compactMap { collection -> (title: String, icons: [String])? in
+            let icons = collection.matchingSymbols(query)
+            return icons.isEmpty ? nil : (collection.title, icons)
+        }
+        // An installed system symbol can be chosen even when it isn't curated.
+        let exact = !matches.contains { $0.icons.contains(query) } && TrackingIcon.hasSymbol(query)
+        return LazyVStack(alignment: .leading, spacing: 18) {
+            if exact {
+                iconSection("Exact system symbol", icons: [query])
+            }
+            ForEach(matches, id: \.title) { title, icons in
+                iconSection(title, icons: icons)
+            }
+            if !exact && matches.isEmpty {
+                ContentUnavailableView.search(text: query)
+            }
+        }
+    }
+
+    private var collections: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 260 : 150), spacing: 10)],
+                  spacing: 10) {
+            ForEach(TrackingIconCollection.available) { collection in
+                let icons = emojiMode ? collection.emoji : collection.symbols
+                if !icons.isEmpty {
+                    NavigationLink {
+                        pickerPage(collection.title) {
+                            iconGrid(icons)
+                        }
+                    } label: {
+                        collectionCard(collection.title, icons: icons.prefix(3))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(collection.title)
+                    .accessibilityIdentifier("tracking.icon.collection.\(collection.id)")
+                }
+            }
+        }
+    }
+
+    private func collectionCard(_ title: String, icons: ArraySlice<String>) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 10) {
+                ForEach(icons, id: \.self) { icon in
+                    TrackingIcon(value: icon)
+                        .font(.title3)
+                }
+            }
+            .foregroundStyle(FeltTheme.identity)
+            .accessibilityHidden(true)
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(FeltTheme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.forward")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(FeltTheme.mutedInk)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 76, alignment: .leading)
+        .background(FeltTheme.surface, in: .rect(cornerRadius: 12))
+        .contentShape(Rectangle())
+    }
+
+    private var emojiInput: some View {
+        // Give the field and action their own rows when the label needs more room.
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            TextField("Enter an emoji", text: $emoji)
+                .textFieldStyle(.roundedBorder)
+            Button("Use Emoji") { choose(emoji) }
+                .disabled(emoji.count != 1 || !TrackingIcon.isEmoji(emoji))
+        }
+    }
+
+    private func iconSection(_ title: String, icons: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            iconGrid(icons)
+        }
+    }
+
+    private func iconGrid(_ icons: [String]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 68 : 48), spacing: 8)], spacing: 8) {
+            ForEach(icons, id: \.self) { icon in
+                Button { choose(icon) } label: {
+                    TrackingIcon(value: icon)
+                        .font(.title3)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .background(selection == icon ? FeltTheme.identityWash : FeltTheme.surface,
+                                    in: .rect(cornerRadius: 10))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(FeltTheme.identity)
+                .accessibilityLabel(icon.replacingOccurrences(of: ".", with: " "))
+                .accessibilityAddTraits(selection == icon ? .isSelected : [])
+                .accessibilityIdentifier("tracking.icon.\(icon)")
+                .help(icon)
             }
         }
     }
@@ -136,22 +229,6 @@ struct SymbolPicker: View {
         selection = value
         dismiss()
     }
-
-    private static let catalogue: [(title: String, icons: [String])] = {
-        let starters = StarterDefinitions.all
-        let choices: [(String, [String])] = [
-            ("Feelings", starters.filter { $0.content.kind == .emotion }.map { $0.content.icon }),
-            ("Activities", starters.filter { $0.content.kind == .activity }.map { $0.content.icon }),
-            ("People, nature and objects", StarterDefinitions.groups.map { $0.content.icon }
-             + ["person", "sun.max", "moon.stars", "heart", "star", "leaf", "snow", "umbrella",
-                "drop.fill", "pawprint.fill", "pencil", "photo", "camera.fill", "mountain.2.fill",
-                "wand.and.stars", "globe.europe.africa.fill", "ruler", "calendar", "graduationcap", "crown.fill"])
-        ]
-        return choices.map { title, icons in
-            var seen: Set<String> = []
-            return (title, icons.filter { seen.insert($0).inserted && TrackingIcon.hasSymbol($0) })
-        }
-    }()
 }
 
 /// Both group and item editors use the same preview and icon chooser.
@@ -175,8 +252,13 @@ struct TrackingIconField: View {
                         .accessibilityHidden(true)
                 }
             }
+            // The space between the label and preview belongs to the button too.
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Icon")
+        .accessibilityValue(TrackingIcon.label(for: icon))
+        .accessibilityIdentifier("tracking.icon.field")
         .sheet(isPresented: $showingPicker) { SymbolPicker(selection: $icon) }
     }
 }
