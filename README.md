@@ -8,7 +8,7 @@ Felt is a private, offline SwiftUI journal and wellbeing tracker for iPhone, iPa
 
 Open `Felt.xcodeproj` and select the shared **Felt** scheme. Choose an iPhone or iPad simulator, My Mac or a signed iPhone destination. The initial development baseline is Xcode 27.0. The deployment targets are iOS and iPadOS 18 and macOS 15. The app has no external package dependencies.
 
-The app begins with a starter tracking library and an empty journal. Use Settings to edit definitions, choose a mood icon style and configure Today. Changing a definition leaves already recorded observations readable with their historical details.
+The app begins with a starter tracking library and an empty journal. Use **Add Group** in the logger to browse 28 activity groups and enable the suggestions you want. Use Settings to edit definitions, create writing templates, choose a mood icon style and configure Today. Emotions and activities appear in one searchable composer, with independent icon tile, circle tile or pill preferences. Edit an existing check-in directly from Today. Changing a definition leaves already recorded observations readable with their historical details.
 
 For iPhone installation, use Xcode automatic development signing for `com.galek.felt` with a team and development profile that include the phone. See the local [verification procedures](docs/TESTING.md).
 
@@ -17,6 +17,9 @@ For iPhone installation, use Xcode automatic development signing for `com.galek.
 - [Complete requirements](docs/REQUIREMENTS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Design](docs/DESIGN.md)
+- [Emotion and activity selection](docs/TRACKING-SELECTION.md)
+- [Private tracking and Apple Health](docs/PRIVATE_TRACKING.md)
+- [Daylio tracking parity audit](docs/DAYLIO_PARITY.md)
 - [Implementation checklist](docs/IMPLEMENTATION.md)
 - [Decisions](docs/DECISIONS.md)
 - [Known limits and open work](docs/KNOWN_ISSUES.md)

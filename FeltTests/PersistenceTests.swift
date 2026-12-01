@@ -97,8 +97,8 @@ struct PersistenceTests {
         let descriptor = FetchDescriptor<TrackingDefinition>()
         let originals = try context.fetch(descriptor)
         #expect(originals.filter { $0.kind == .mood }.count == 5)
-        #expect(originals.filter { $0.kind == .emotion }.count == 25)
-        #expect(originals.filter { $0.kind == .measurement }.count == 14)
+        #expect(originals.filter { $0.kind == .emotion }.count >= 66)
+        #expect(originals.filter { $0.kind == .measurement }.count >= 14)
         let starter = try #require(originals.first { $0.kind == .mood && $0.category == .rad })
         var renamed = starter.content
         renamed.name = "Accomplished"

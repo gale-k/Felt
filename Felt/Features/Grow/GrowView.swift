@@ -8,6 +8,7 @@ struct GrowView: View {
     @Query private var completions: [HabitCompletion]
     @State private var showingHabitEditor = false
     @State private var name = ""
+    @State private var symbol = "leaf"
     @State private var failure: String?
     @State private var showingArchived = false
 
@@ -42,13 +43,20 @@ struct GrowView: View {
 
                 HStack {
                     Button {
-                        name = ""
-                        showingHabitEditor = true
+                        openHabitEditor()
                     } label: {
                         Label("New habit", systemImage: "plus")
                     }
                     .buttonStyle(.bordered)
                     .tint(FeltTheme.grow)
+                    if !availableSuggestions.isEmpty {
+                        Menu("Suggestions", systemImage: "sparkles") {
+                            ForEach(availableSuggestions) { suggestion in
+                                Button(suggestion.name, systemImage: suggestion.symbol) { openHabitEditor(suggestion) }
+                            }
+                        }
+                        .tint(FeltTheme.grow)
+                    }
                     Spacer()
                     if habits.contains(where: \.isArchived) {
                         Toggle("Show archived", isOn: $showingArchived)
@@ -116,7 +124,18 @@ struct GrowView: View {
     }
 
     private func insertHabit() {
-        perform { try FeltStore.insert(Habit(name: name), in: context) }
+        perform { try FeltStore.insert(Habit(name: name, symbol: symbol), in: context) }
+    }
+
+    private var availableSuggestions: [HabitSuggestion] {
+        let existing = Set(habits.map { StarterTrackingCatalogue.normalize($0.name) })
+        return HabitSuggestion.starters.filter { !existing.contains(StarterTrackingCatalogue.normalize($0.name)) }
+    }
+
+    private func openHabitEditor(_ suggestion: HabitSuggestion? = nil) {
+        name = suggestion?.name ?? ""
+        symbol = suggestion?.symbol ?? "leaf"
+        showingHabitEditor = true
     }
 
     private func archive(_ archived: Bool, habit: Habit) {
@@ -127,4 +146,23 @@ struct GrowView: View {
         // Store operations commit or roll back before the view reflects the new state.
         do { try changes() } catch { failure = error.localizedDescription }
     }
+}
+
+/// Suggestions prefill the ordinary daily habit editor. Choosing a suggestion
+/// leaves existing habits and their completion history alone.
+struct HabitSuggestion: Identifiable {
+    let name: String
+    let symbol: String
+    var id: String { name }
+
+    static let starters = [
+        Self(name: "Short exercise", symbol: "figure.walk"),
+        Self(name: "Sleep 8 hours", symbol: "bed.double.fill"),
+        Self(name: "Drink water", symbol: "drop.fill"),
+        Self(name: "No sweets", symbol: "hand.raised.fill"),
+        Self(name: "No smoking", symbol: "slash.circle"),
+        Self(name: "Go to bed early", symbol: "moon.stars.fill"),
+        Self(name: "Make time together", symbol: "heart.circle.fill"),
+        Self(name: "Write in my journal", symbol: "pencil.and.outline")
+    ]
 }

@@ -24,9 +24,23 @@ enum FeltTheme {
     static let logFill = Color(red: 0.35, green: 0.24, blue: 0.43)
 
     static func color(_ hex: String) -> Color {
-        let digits = hex.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-        guard digits.count == 6, let rgb = UInt32(digits, radix: 16) else { return identity }
+        guard let rgb = trackingRGB(hex) else { return identity }
         return Color(red: channel(rgb, shift: 16), green: channel(rgb, shift: 8), blue: channel(rgb, shift: 0))
+    }
+
+    static func trackingInk(_ hex: String, onDark: Bool) -> Color {
+        let rgb = trackingRGB(hex) ?? 0xA18AB6
+        let base = onDark ? 0.67 : 0.10
+        let weight = onDark ? 0.33 : 0.40
+        return Color(red: base + channel(rgb, shift: 16) * weight,
+                     green: base + channel(rgb, shift: 8) * weight,
+                     blue: base + channel(rgb, shift: 0) * weight)
+    }
+
+    private static func trackingRGB(_ hex: String) -> UInt32? {
+        let digits = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        return digits.count == 6 ? UInt32(digits, radix: 16) : nil
     }
 
     private static func channel(_ color: UInt32, shift: Int) -> Double {

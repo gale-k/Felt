@@ -15,10 +15,16 @@ Entries store stable UUIDs, the instant of the entry, its recorded time zone, an
 
 Definitions are independently editable and starter identities are repeatable. Habit completions use a stable habit identifier and civil-day key. Trend calculations use recorded values and name the weighting when multiple entries land on one day. Totals and averages are derived.
 
-## Storage and future sync
+The v2 schema adds tracking groups and a selection preferences record. Current emotion and activity definitions keep their typed group name so v1 definitions need no relationship rewrite. Renaming a group updates its members in one save. The seed revision and new defaults also commit together. The grouped composer, search and summaries edit one draft through its binding. Photos, voice notes and files are bounded and stored as optional snapshot fields so earlier saved entries and drafts still decode. For later sync, groups and preferences have stable identifiers and defaulted primitive attributes. [Selection workflow and upgrade](TRACKING-SELECTION.md)
 
-The initial app opens a versioned local SwiftData store. The schema avoids database uniqueness constraints and required object relationships for eventual private CloudKit mirroring. App-owned IDs, related record IDs and explicit seeds make reconciliation possible without treating a remote record's arrival as a new local user action. A store-open failure is visible and leaves the existing store intact.
+The v3 schema adds catalogue bindings, secondary activity placements and reusable writing templates. The bundled catalogue has permanent keys and source classifications. A binding ties a preset to its existing or newly inserted UUID so later imports reuse the same definition after a rename. Secondary placements store group and definition IDs and share the primary definition’s selection state. Observations still store one immutable snapshot per selected definition. Templates copy plain text into a draft when inserted. [Catalogue inventory and evidence](DAYLIO_PARITY.md)
 
-Before enabling sync, verify cloud schema initialization, independent device edits, retries and concurrent seeding, deletion propagation, account changes and configuration migrations. Keep raw HealthKit records out of the journal store and backups. Define attachment ownership, deferred download, file deletion and backup consistency before enabling multimedia sync. [Apple's SwiftData sync guide](https://developer.apple.com/documentation/swiftdata/syncing-model-data-across-a-persons-devices)
+The v4 schema adds group privacy preferences. Optional privacy flags within journal snapshots and drafts preserve earlier payload compatibility. A shared projection restricts sensitive entries in public previews, exports and reports, and enables them in the local journal and statistics during a device-authenticated session. Copies of HealthKit readings are held in memory and cleared when the private session ends. [Sensitive tracking and Apple Health](PRIVATE_TRACKING.md)
 
-The planned later schema areas include group and template libraries, attachments, goal history and milestones, important days, reminders and backup metadata. Each will be introduced with the feature that can exercise its read and write paths.
+The v5 schema adds optional logging exclusions keyed by group and activity IDs. They let the suggested group editor hide an individual placement while retaining its definition, membership, history and privacy classification. Existing libraries start with their current placements enabled.
+
+## Storage
+
+Felt opens its versioned local SwiftData store. A store-open failure is visible and leaves the existing store intact.
+
+The planned later schema areas include advanced goal history and milestones, reusable important days, reminders and backup metadata. Each will be introduced with the feature that can exercise its read and write paths.

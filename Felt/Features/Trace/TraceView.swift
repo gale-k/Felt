@@ -29,6 +29,8 @@ struct TraceView: View {
     var viewEntry: (UUID) -> Void
 
     @Environment(\.calendar) private var calendar
+    @Environment(\.sensitivePolicy) private var privacy
+    @Environment(PrivateJournalAccess.self) private var privateAccess
     @Query(sort: \JournalEntry.occurredAt, order: .reverse) private var entries: [JournalEntry]
     @State private var period: TracePeriod = .month
     @State private var dayWeighted = false
@@ -36,7 +38,16 @@ struct TraceView: View {
 
     var body: some View {
         let now = Date.now
-        let recorded = entries.filter { period.contains($0.occurredAt, now: now, calendar: calendar) }.map(\.content)
+        let inPeriod = entries.filter { period.contains($0.occurredAt, now: now, calendar: calendar) }
+        let recorded = inPeriod.compactMap { entry -> EntryContent? in
+            let content = entry.content
+            return privacy.allows(content, on: .statistics, unlocked: privateAccess.isUnlocked,
+                                  readable: entry.historyIsReadable) ? content : nil
+        }
+        let shareable = inPeriod.compactMap { entry -> EntryContent? in
+            let content = entry.content
+            return privacy.allows(content, on: .sharedReport, readable: entry.historyIsReadable) ? content : nil
+        }
         let readings = recorded.compactMap { entry in
             entry.mood.map {
                 JournalAnalytics.MoodReading(id: entry.entryID, date: entry.occurredAt, score: $0.score)
@@ -63,6 +74,7 @@ struct TraceView: View {
                 countsCard("Emotions", symbol: "heart", values: recorded.flatMap(\.emotions).map { ($0.id, $0.name) })
                 countsCard("Activities", symbol: "figure.walk", values: recorded.flatMap(\.activities).map { ($0.id, $0.name) })
                 measurementCard(recorded.flatMap(\.measurements))
+                MoodAssociations(entries: recorded)
                 FeltCard {
                     Label("Journal", systemImage: "book").font(.headline)
                     LabeledContent("Entries", value: recorded.count.formatted())
@@ -70,7 +82,19 @@ struct TraceView: View {
                 }
                 .font(.subheadline)
             }
+            if !shareable.isEmpty {
+                ShareLink(item: report(for: shareable)) { Label("Share summary", systemImage: "square.and.arrow.up") }
+            }
         }
+    }
+
+    private func report(for entries: [EntryContent]) -> String {
+        let scores = entries.compactMap { $0.mood.map { Double($0.score) } }
+        var lines = ["Felt · \(period.rawValue)", "Journal entries: \(entries.count)"]
+        if let average = JournalAnalytics.mean(scores) {
+            lines.append("Average mood: \(average.formatted(.number.precision(.fractionLength(0...2)))) / 5")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func moodChart(_ readings: [JournalAnalytics.MoodReading], recorded: [EntryContent]) -> some View {

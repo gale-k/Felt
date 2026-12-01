@@ -17,16 +17,27 @@ struct DefinitionLibrary: View {
     }
 }
 
-private struct DefinitionCollection: View {
+struct DefinitionCollection: View {
     @Environment(\.modelContext) private var context
+    @Environment(\.sensitivePolicy) private var privacy
+    @Environment(PrivateJournalAccess.self) private var privateAccess
     @Query(sort: \TrackingDefinition.sortOrder) private var definitions: [TrackingDefinition]
     let kind: TrackingKind
 
     @State private var editor: DefinitionEditorRequest?
     @State private var problem: String?
+    @State private var mergeSource: TrackingDefinition?
 
     var body: some View {
         List {
+            if kind == .activity || kind == .measurement { PrivateAccessButton() }
+            if TrackingKind.selectableKinds.contains(kind) {
+                NavigationLink {
+                    TrackingGroupLibrary(kind: kind)
+                } label: {
+                    Label("Manage groups", systemImage: "folder")
+                }
+            }
             Section("Available") {
                 if archived.isEmpty && active.isEmpty {
                     Text("Add \(kind.article) \(kind.rawValue) to use it when logging.")
@@ -67,6 +78,21 @@ private struct DefinitionCollection: View {
         .sheet(item: $editor) { request in
             DefinitionEditor(request: request)
         }
+        .confirmationDialog("Keep which item for future logging?", isPresented: Binding(
+            get: { mergeSource != nil }, set: { if !$0 { mergeSource = nil } }
+        ), presenting: mergeSource) { source in
+            ForEach(active.filter { $0.id != source.id }) { target in
+                Button(target.group.isEmpty ? target.name : "\(target.name) · \(target.group)") {
+                    do {
+                        try FeltStore.mergeForFutureLogging(source, into: target, in: context)
+                    } catch {
+                        problem = error.localizedDescription
+                    }
+                }
+            }
+        } message: { source in
+            Text("\(source.name) will be archived. Earlier observations keep their recorded labels and statistics.")
+        }
         .alert("Couldn’t update the library", isPresented: Binding(
             get: { problem != nil },
             set: { if !$0 { problem = nil } }
@@ -78,8 +104,11 @@ private struct DefinitionCollection: View {
     }
 
     private var items: [TrackingDefinition] { definitions.filter { $0.kind == kind } }
-    private var active: [TrackingDefinition] { items.filter { !$0.isArchived } }
-    private var archived: [TrackingDefinition] { items.filter(\.isArchived) }
+    private var visible: [TrackingDefinition] {
+        items.filter { !privacy.hides($0, unlocked: privateAccess.isUnlocked, showConcealed: true) }
+    }
+    private var active: [TrackingDefinition] { visible.filter { !$0.isArchived } }
+    private var archived: [TrackingDefinition] { visible.filter(\.isArchived) }
 
     private func row(_ definition: TrackingDefinition) -> some View {
         Button {
@@ -122,6 +151,9 @@ private struct DefinitionCollection: View {
                 var content = definition.content
                 content.isArchived.toggle()
                 update(content, editing: definition)
+            }
+            if TrackingKind.selectableKinds.contains(kind), !definition.isArchived, active.count > 1 {
+                Button("Merge for future logging…", systemImage: "arrow.triangle.merge") { mergeSource = definition }
             }
             if let index = active.firstIndex(where: { $0.id == definition.id }) {
                 if index > 0 {
@@ -167,9 +199,8 @@ private struct DefinitionCollection: View {
         reordered.move(fromOffsets: source, toOffset: destination)
         // Archived items retain their relative positions while the available list is reordered.
         var next = reordered.makeIterator()
-        let all = items.map { definition in
-            definition.isArchived ? definition : (next.next() ?? definition)
-        }
+        let reorderedIDs = Set(reordered.map(\.id))
+        let all = items.map { reorderedIDs.contains($0.id) ? (next.next() ?? $0) : $0 }
         do {
             try FeltStore.reorderDefinitions(all, in: context)
         } catch {
@@ -190,19 +221,12 @@ struct DefinitionGlyph: View {
                 size: 34
             )
         } else {
-            let tint = FeltTheme.color(definition.colorHex)
-            Group {
-                if !definition.icon.isEmpty && definition.icon.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation || $0.value == 0xFE0F }) {
-                    Text(definition.icon)
-                        .lineLimit(1)
-                } else {
-                    Image(systemName: definition.icon.isEmpty ? definition.kind.libraryIcon : definition.icon)
-                        .font(.subheadline)
-                }
-            }
-            .foregroundStyle(FeltTheme.ink)
-            .frame(width: 34, height: 34)
-            .background(tint.opacity(0.18), in: RoundedRectangle(cornerRadius: 9))
+            TrackingIcon(value: definition.icon, fallback: definition.kind.libraryIcon)
+                .font(.subheadline)
+                .frame(width: 19, height: 19)
+                .foregroundStyle(FeltTheme.identity)
+                .frame(width: 34, height: 34)
+                .background(FeltTheme.color(definition.colorHex).opacity(0.18), in: .rect(cornerRadius: 9))
         }
     }
 }

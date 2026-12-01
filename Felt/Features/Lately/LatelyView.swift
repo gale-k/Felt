@@ -31,17 +31,27 @@ struct LatelyView: View {
     var viewEntry: (UUID) -> Void
 
     @Environment(\.calendar) private var calendar
+    @Environment(\.sensitivePolicy) private var privacy
+    @Environment(PrivateJournalAccess.self) private var privateAccess
     @Query(sort: \JournalEntry.occurredAt, order: .reverse) private var entries: [JournalEntry]
+    @Query private var groups: [TrackingGroup]
+    @Query private var memberships: [ActivityGroupMembership]
+    @Query private var bindings: [TrackingCatalogueBinding]
     @State private var search = ""
     @State private var favoriteOnly = false
     @State private var mood: MoodCategory?
     @State private var limitToDay = false
     @State private var day = Date.now
+    @State private var showsCalendar = false
+    @State private var exportsJournal = false
+    @State private var exportDocument: JournalCSVDocument?
+    @State private var exportError: String?
     @AppStorage("felt.lately.grouping") private var grouping: JournalGrouping = .day
     @AppStorage("felt.lately.oldestFirst") private var oldestFirst = false
 
     var body: some View {
         let shown = filtered
+        let hasVisibleEntries = !visibleEntries.isEmpty
         let pinned = shown.filter(\.isPinned)
         let grouped = Dictionary(grouping: shown.filter { !$0.isPinned }) {
             calendar.dateInterval(of: grouping.component, for: $0.occurredAt)?.start ?? calendar.startOfDay(for: $0.occurredAt)
@@ -50,12 +60,18 @@ struct LatelyView: View {
         FeltPage {
             FeltHeading(title: "lately.", subtitle: "Life, as it has been.", accent: FeltTheme.lately)
             searchAndFilters(count: shown.count)
+            if showsCalendar {
+                DatePicker("Journal calendar", selection: $day, displayedComponents: .date)
+                    .datePickerStyle(.graphical)
+                    .accessibilityIdentifier("journal.calendar")
+            }
 
             if shown.isEmpty {
-                FeltEmpty(title: entries.isEmpty ? "Your journal is yours to fill." : "No matching entries",
-                          description: entries.isEmpty ? "Your notes, check-ins and records will appear here." : "Try a different search or change your filters.",
-                          symbol: entries.isEmpty ? "book.closed" : "magnifyingglass", accent: FeltTheme.lately)
-                if entries.isEmpty {
+                // The empty state uses the same visibility rules as the list.
+                FeltEmpty(title: hasVisibleEntries ? "No matching entries" : "Your journal is yours to fill.",
+                          description: hasVisibleEntries ? "Try a different search or change your filters." : "Your notes, check-ins and records will appear here.",
+                          symbol: hasVisibleEntries ? "magnifyingglass" : "book.closed", accent: FeltTheme.lately)
+                if !hasVisibleEntries {
                     Button { openComposer(.new(intent: .note, date: limitToDay ? day : .now)) } label: {
                         Label("Write a note", systemImage: "square.and.pencil")
                     }
@@ -71,6 +87,16 @@ struct LatelyView: View {
                 }
             }
         }
+        .fileExporter(isPresented: $exportsJournal, document: exportDocument,
+                      contentType: .commaSeparatedText, defaultFilename: "Felt Journal") { result in
+            if case .failure(let error) = result { exportError = error.localizedDescription }
+            exportDocument = nil
+        }
+        .alert("Couldn’t export the journal", isPresented: Binding(
+            get: { exportError != nil }, set: { if !$0 { exportError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(exportError ?? "") }
     }
 
     private func searchAndFilters(count: Int) -> some View {
@@ -94,6 +120,12 @@ struct LatelyView: View {
             }
 
             HStack {
+                Button(showsCalendar ? "Close calendar" : "Calendar", systemImage: "calendar") {
+                    showsCalendar.toggle()
+                    limitToDay = showsCalendar
+                }
+                .labelStyle(.iconOnly)
+                .accessibilityIdentifier("journal.showCalendar")
                 Menu {
                     Toggle("Favourites only", isOn: $favoriteOnly)
                     Toggle("One day", isOn: $limitToDay)
@@ -107,6 +139,7 @@ struct LatelyView: View {
                         ForEach(JournalGrouping.allCases) { Text($0.label).tag($0) }
                     }
                     Toggle("Oldest first", isOn: $oldestFirst)
+                    Button("Export journal as CSV", systemImage: "square.and.arrow.up", action: export)
                 } label: {
                     Label("Filters", systemImage: "line.3.horizontal.decrease")
                 }
@@ -116,6 +149,7 @@ struct LatelyView: View {
                     Button("Clear filters") {
                         favoriteOnly = false
                         limitToDay = false
+                        showsCalendar = false
                         mood = nil
                     }
                     .buttonStyle(.plain)
@@ -140,9 +174,32 @@ struct LatelyView: View {
         }
     }
 
+    private var visibleEntries: [JournalEntry] {
+        entries.filter {
+            privacy.allows($0.content, on: limitToDay ? .calendar : .journal,
+                           unlocked: privateAccess.isUnlocked, readable: $0.historyIsReadable)
+        }
+    }
+
+    private func export() {
+        let permitted = entries.compactMap { entry -> EntryContent? in
+            let content = entry.content
+            return privacy.allows(content, on: .export, readable: entry.historyIsReadable) ? content : nil
+        }
+        exportDocument = JournalCSVDocument(entries: permitted)
+        exportsJournal = true
+    }
+
     private var filtered: [EntryContent] {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let result = entries.lazy.filter { entry in
+        let aliases = term.isEmpty ? [:] : Dictionary(grouping: bindings, by: \.targetID).mapValues {
+            $0.flatMap { StarterTrackingCatalogue.itemsByKey[$0.key]?.names ?? [] }
+        }
+        let groupNames = Dictionary(groups.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let placements = term.isEmpty ? [:] : Dictionary(grouping: memberships, by: \.definitionID).mapValues {
+            $0.compactMap { groupNames[$0.groupID] }
+        }
+        let result = visibleEntries.lazy.filter { entry in
             (!favoriteOnly || entry.isFavorite)
             && (!limitToDay || calendar.isDate(entry.occurredAt, inSameDayAs: day))
         }
@@ -151,7 +208,10 @@ struct LatelyView: View {
             guard mood == nil || entry.mood?.category == mood else { return false }
             if term.isEmpty { return true }
             let prose = [entry.title, entry.note, entry.mood?.name ?? ""] + entry.tags
-            let details = entry.emotions.map(\.name) + entry.activities.map(\.name) + entry.measurements.map(\.name)
+            let activityTerms = entry.activities.flatMap { activity in
+                [activity.name, activity.group] + aliases[activity.id, default: []] + placements[activity.id, default: []]
+            }
+            let details = entry.emotions.map(\.name) + activityTerms + entry.measurements.map(\.name)
             return (prose + details).contains { $0.localizedStandardContains(term) }
         }
         .sorted {

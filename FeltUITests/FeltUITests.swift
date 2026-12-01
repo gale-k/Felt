@@ -75,11 +75,299 @@ final class FeltUITests: XCTestCase {
     }
 
     @MainActor
-    private func launchWithEmptyJournal() -> XCUIApplication {
+    func testInlineSearchAndSummaryEditOneDraft() {
+        let app = launchWithEmptyJournal(arguments: ["-felt.appearance", "light"])
+        let happy = starterID(.emotion, 0)
+        let focused = starterID(.emotion, 109)
+        let walking = starterID(.activity, 301)
+        let television = starterID(.activity, 902)
+
+        activate(element("navigation.log", in: app))
+        let quickHappy = element("composer.emotion.items.\(happy)", in: app)
+        activate(quickHappy)
+        XCTAssertTrue(quickHappy.isSelected)
+        attachScreen("Grouped composer")
+
+        let search = element("composer.search", in: app)
+        activate(search)
+        search.typeText("Focused")
+        let found = element("composer.emotion.items.\(focused)", in: app)
+        activate(found)
+        XCTAssertTrue(found.isSelected)
+        activate(element("composer.search.clear", in: app))
+
+        let emotions = element("composer.group.heading.emotions", in: app)
+        activate(emotions)
+        activate(element("composer.emotion.summary.\(happy)", in: app))
+        XCTAssertTrue(element("composer.emotion.summary.\(focused)", in: app).exists)
+        activate(emotions)
+
+        let quickWalk = element("composer.activity.items.\(walking)", in: app)
+        reveal(quickWalk, in: app)
+        activate(quickWalk)
+        XCTAssertTrue(quickWalk.isSelected)
+        attachScreen("Inline activity groups")
+
+        #if os(iOS)
+        for _ in 0..<5 {
+            if search.isHittable { break }
+            app.swipeDown()
+        }
+        #endif
+        activate(search)
+        search.typeText("Watching TV")
+        let foundTV = element("composer.activity.items.\(television)", in: app)
+        activate(foundTV)
+        XCTAssertTrue(foundTV.isSelected)
+        attachScreen("In-place alias search")
+
+        activate(element("composer.save", in: app))
+        activate(element("navigation.lately", in: app))
+        activate(element("journal.entry", in: app))
+        XCTAssertTrue(app.staticTexts["Focused"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Walking")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Television")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["Happy"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testTodayEditsTheLatestCheckInInPlace() {
+        let app = launchWithEmptyJournal()
+        saveTodayCheckIn(score: 4, in: app)
+        activate(element("today.edit.checkIn", in: app))
+        activate(element("composer.mood.2", in: app))
+        activate(element("composer.save", in: app))
+        XCTAssertTrue(element("today.latestMood", in: app).label.contains("Bad"))
+        let lately = element("navigation.lately", in: app)
+        // The iPad sidebar exposes the identifier on the decorative image.
+        // Tapping its visible row label selects the same destination.
+        activate(lately.elementType == .image ? app.staticTexts["lately."].firstMatch : lately)
+        XCTAssertTrue(element("journal.entry", in: app).waitForExistence(timeout: 8))
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "journal.entry").count, 1)
+    }
+
+    @MainActor
+    func testSelectionStylesAreIndependentlyConfigurable() {
+        let app = launchWithEmptyJournal(arguments: ["-felt.appearance", "dark"])
+        activate(element("navigation.settings", in: app))
+        activate(app.buttons["Selection Styles"].firstMatch)
+        let styles = app.segmentedControls
+        let emotions = styles.element(boundBy: 0)
+        let activities = styles.element(boundBy: 1)
+        let emotionPills = emotions.buttons["Pills"].firstMatch
+        let activityTiles = activities.buttons["Icon tiles"].firstMatch
+        XCTAssertTrue(emotions.buttons["Icon tiles"].firstMatch.isSelected)
+        XCTAssertTrue(activityTiles.isSelected)
+        activate(emotionPills)
+        XCTAssertTrue(emotionPills.isSelected)
+        XCTAssertTrue(activityTiles.isSelected)
+        let preview = element("preview.emotion.\(starterID(.emotion, 0))", in: app)
+        activate(preview)
+        XCTAssertTrue(preview.isSelected)
+        attachScreen("Dark selection style previews")
+        let activityCircles = activities.buttons["Circle tiles"].firstMatch
+        activate(activityCircles)
+        XCTAssertTrue(activityCircles.isSelected)
+        XCTAssertTrue(emotionPills.isSelected)
+        attachScreen("Circle tiles appearance")
+    }
+
+    @MainActor
+    func testMeasurementShortcutsStayCompactAndSaveAValue() {
+        let app = launchWithEmptyJournal(arguments: ["-felt.appearance", "dark"])
+        activate(app.buttons["Measure"].firstMatch)
+        XCTAssertTrue(app.buttons["Add Measurement"].firstMatch.waitForExistence(timeout: 8))
+        attachScreen("Measurement shortcuts in dark mode")
+
+        // Each starter has a short label. A tall capsule signals that the form
+        // squeezed the name into an unusably narrow column.
+        for name in ["Energy", "Stress", "Anxiety", "Motivation"] {
+            let shortcut = app.buttons[name].firstMatch
+            XCTAssertTrue(shortcut.waitForExistence(timeout: 8), "Missing \(name) shortcut")
+            XCTAssertLessThanOrEqual(shortcut.frame.height, 60, "\(name) should fit on a compact button")
+        }
+
+        activate(app.buttons["Energy"].firstMatch)
+        XCTAssertTrue(app.staticTexts["No value"].firstMatch.waitForExistence(timeout: 8))
+        activate(element("composer.measurement.exact", in: app))
+        let value = element("composer.measurement.value", in: app)
+        activate(value)
+        value.typeText("7")
+        activate(element("composer.measurement.done", in: app))
+        activate(element("composer.save", in: app))
+        activate(element("navigation.lately", in: app))
+        activate(element("journal.entry", in: app))
+        XCTAssertTrue(app.staticTexts["Energy · 7"].firstMatch.waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    func testSleepQualityChoicesAreIndividuallyLoggable() {
+        let app = launchWithEmptyJournal()
+        activate(element("navigation.log", in: app))
+        let search = element("composer.search", in: app)
+        activate(search)
+        search.typeText("sleep")
+        // Search keeps these categorical choices independent of measurements.
+        for label in ["Good sleep", "Medium sleep", "Bad sleep"] {
+            let choice = app.buttons[label].firstMatch
+            activate(choice)
+            XCTAssertTrue(choice.isSelected)
+        }
+        attachScreen("Three independently selectable sleep choices")
+        activate(element("composer.save", in: app))
+        activate(element("navigation.lately", in: app))
+        activate(element("journal.entry", in: app))
+        for label in ["Good sleep", "Medium sleep", "Bad sleep"] {
+            XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", label)).firstMatch.exists)
+        }
+    }
+
+    @MainActor
+    func testCatalogueCanDisableAndRestoreAStarterActivity() {
+        let app = launchWithEmptyJournal()
+        activate(element("navigation.log", in: app))
+        let browse = element("composer.catalogue", in: app)
+        let sleep = element("catalogue.group.sleep", in: app)
+        let save = element("catalogue.add", in: app)
+
+        // Open the same Suggested Groups screen both times so the second pass
+        // checks the saved state and can restore the original choice.
+        for wasEnabled in [true, false] {
+            reveal(browse, in: app, maximumSwipes: 14)
+            activate(browse)
+            activate(sleep)
+            let goodSleep = app.buttons["Good sleep"].firstMatch
+            XCTAssertEqual(goodSleep.isSelected, wasEnabled)
+            activate(goodSleep)
+            XCTAssertEqual(goodSleep.isSelected, !wasEnabled)
+            activate(save)
+            XCTAssertTrue(save.waitForNonExistence(timeout: 8))
+        }
+    }
+
+    @MainActor
+    func testCatalogueEnablesOnlyTheChosenMoonActivity() {
+        let app = launchWithEmptyJournal()
+        activate(element("navigation.log", in: app))
+        let browse = element("composer.catalogue", in: app)
+        #if os(iOS)
+        for _ in 0..<14 {
+            if browse.isHittable { break }
+            app.swipeUp()
+        }
+        #endif
+        activate(browse)
+        let search = app.searchFields.firstMatch
+        activate(search)
+        search.typeText("Full moon")
+        activate(element("catalogue.group.moon", in: app))
+        let full = app.buttons["Full moon"].firstMatch
+        activate(full)
+        XCTAssertTrue(full.isSelected)
+        XCTAssertFalse(app.buttons["New moon"].firstMatch.isSelected)
+        attachScreen("Optional Moon group selection")
+        let add = element("catalogue.add", in: app)
+        activate(add)
+        XCTAssertTrue(add.waitForNonExistence(timeout: 8))
+
+        // The new group appears inline and only the chosen activity is present.
+        let fullMoon = app.buttons["Full moon"].firstMatch
+        #if os(iOS)
+        for _ in 0..<4 {
+            if fullMoon.isHittable { break }
+            app.swipeUp()
+        }
+        #endif
+        activate(fullMoon)
+        XCTAssertTrue(fullMoon.isSelected)
+        XCTAssertFalse(app.buttons["New moon"].firstMatch.exists)
+        activate(element("composer.save", in: app))
+    }
+
+    @MainActor
+    func testSexualWellbeingEntryRequiresUnlockAndStaysOutOfSharing() {
+        let app = launchWithEmptyJournal(arguments: ["--uitesting-unlock-private", "-felt.appearance", "dark"])
+        activate(element("navigation.log", in: app))
+        let browse = element("composer.catalogue", in: app)
+        #if os(iOS)
+        for _ in 0..<14 {
+            if browse.isHittable { break }
+            app.swipeUp()
+        }
+        #endif
+        activate(browse)
+        let search = app.searchFields.firstMatch
+        activate(search)
+        search.typeText("Sexual wellbeing")
+        activate(element("catalogue.group.sexual-wellbeing", in: app))
+        XCTAssertTrue(app.staticTexts["Private records"].firstMatch.waitForExistence(timeout: 8))
+
+        // The simulator-only authentication fixture exercises both sides of the gate.
+        activatePrivateAccess(in: app)
+        activate(app.buttons["Sex"].firstMatch)
+        attachScreen("Private catalogue in an authenticated session")
+        activate(element("catalogue.add", in: app))
+        let sex = app.buttons["Sex"].firstMatch
+        reveal(sex, in: app)
+        activate(sex)
+        XCTAssertTrue(sex.isSelected)
+        activate(element("composer.save", in: app))
+
+        activate(element("navigation.lately", in: app))
+        let entry = element("journal.entry", in: app)
+        XCTAssertTrue(entry.waitForExistence(timeout: 8))
+        activatePrivateAccess(in: app)
+        XCTAssertTrue(entry.waitForNonExistence(timeout: 8))
+        let emptyJournal = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "Your notes, check-ins and records will appear here.")
+        ).firstMatch
+        XCTAssertTrue(emptyJournal.exists)
+        attachScreen("Locked journal with no public records")
+        activatePrivateAccess(in: app)
+        activate(entry)
+        activate(element("journal.actions", in: app))
+        XCTAssertFalse(app.buttons["Share"].firstMatch.exists)
+        XCTAssertTrue(element("journal.delete", in: app).exists)
+    }
+
+    @MainActor
+    private func activatePrivateAccess(in app: XCUIApplication) {
+        // On iOS the underlying composer can remain in the accessibility
+        // tree while the catalogue's unlock control is presented above it.
+        let buttons = app.buttons.matching(identifier: "privacy.access")
+        activate(buttons.allElementsBoundByIndex.last(where: \.isHittable) ?? buttons.firstMatch)
+    }
+
+    private enum StarterKind: String { case emotion = "02", activity = "03" }
+
+    private func starterID(_ kind: StarterKind, _ index: Int) -> String {
+        "FBC8F925-5D54-42F5-B3A7-BF3E39" + kind.rawValue + String(format: "%04X", index)
+    }
+
+    @MainActor
+    private func reveal(_ control: XCUIElement, in app: XCUIApplication, maximumSwipes: Int = 5) {
+        #if os(iOS)
+        for _ in 0..<maximumSwipes {
+            if control.isHittable { return }
+            app.swipeUp()
+        }
+        #endif
+    }
+
+    @MainActor
+    private func attachScreen(_ title: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = title
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    @MainActor
+    private func launchWithEmptyJournal(arguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         // Every launch gets its own store so a failed test cannot change personal data.
-        app.launchArguments += ["--uitesting-memory"]
+        app.launchArguments += ["--uitesting-memory"] + arguments
         app.launch()
         return app
     }

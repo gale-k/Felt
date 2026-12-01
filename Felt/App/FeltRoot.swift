@@ -1,3 +1,4 @@
+import SwiftData
 import SwiftUI
 
 enum FeltSection: String, CaseIterable, Identifiable {
@@ -43,10 +44,19 @@ struct FeltRoot: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
+    @Environment(\.scenePhase) private var phase
+    @Query private var groups: [TrackingGroup]
+    @Query private var definitions: [TrackingDefinition]
+    @Query private var bindings: [TrackingCatalogueBinding]
+    @Query private var memberships: [ActivityGroupMembership]
+    @Query private var privacyPreferences: [SensitiveGroupPreference]
+    @State private var privateAccess = PrivateJournalAccess()
     @State private var selection: FeltSection = .today
     @State private var sheet: FeltSheet?
 
     var body: some View {
+        let policy = SensitiveJournalPolicy(groups: groups, definitions: definitions, bindings: bindings,
+                                            memberships: memberships, preferences: privacyPreferences)
         Group {
             #if os(iOS)
             if sizeClass == .compact {
@@ -59,6 +69,7 @@ struct FeltRoot: View {
                 .focusedSceneValue(\.activeFeltSheet, $sheet)
             #endif
         }
+        .modifier(PrivateScreenCover())
         .sheet(item: $sheet) { destination in
             switch destination {
             case .composer(let request):
@@ -78,6 +89,11 @@ struct FeltRoot: View {
                 #endif
             }
         }
+        .environment(privateAccess)
+        .environment(\.sensitivePolicy, policy)
+        .onChange(of: phase) { _, phase in
+            if phase == .background { privateAccess.lock() }
+        }
     }
 
     private var compactNavigation: some View {
@@ -85,6 +101,7 @@ struct FeltRoot: View {
             HStack {
                 FeltMark()
                 Spacer()
+                privateAccessButton
                 settingsButton
             }
             .padding(.leading, 22)
@@ -171,6 +188,7 @@ struct FeltRoot: View {
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("navigation.log")
                     Spacer()
+                    privateAccessButton
                     settingsButton
                 }
                 .padding(.horizontal, 16)
@@ -208,6 +226,13 @@ struct FeltRoot: View {
         .accessibilityLabel("Settings")
         .accessibilityIdentifier("navigation.settings")
         .help("Felt Settings")
+    }
+
+    private var privateAccessButton: some View {
+        PrivateAccessButton()
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .frame(minWidth: 44, minHeight: 44)
     }
 
     private func openComposer(_ request: EntryComposerRequest) { sheet = .composer(request) }

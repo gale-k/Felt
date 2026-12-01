@@ -61,10 +61,16 @@ struct EntryContent: Codable, Equatable {
     var activities: [ActivityObservation] = []
     var measurements: [MeasurementObservation] = []
 
+    // Optional keys decode journal snapshots and drafts written by earlier releases.
+    var attachments: [JournalAttachment]?
+    var importantDay: String?
+    var isPrivate: Bool?
+
     var hasContent: Bool {
         mood != nil || !emotions.isEmpty || !activities.isEmpty || !measurements.isEmpty
         || !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        || attachments?.isEmpty == false
     }
 }
 
@@ -99,7 +105,8 @@ final class JournalEntry {
             title: title, note: note, isFavorite: isFavorite,
             isPinned: isPinned, tags: snapshot?.tags ?? [], mood: snapshot?.mood,
             emotions: snapshot?.emotions ?? [], activities: snapshot?.activities ?? [],
-            measurements: snapshot?.measurements ?? []
+            measurements: snapshot?.measurements ?? [], attachments: snapshot?.attachments, importantDay: snapshot?.importantDay,
+            isPrivate: snapshot?.isPrivate
         )
     }
 
@@ -110,7 +117,8 @@ final class JournalEntry {
     func apply(_ content: EntryContent) throws {
         let snapshot = EntryHistory(
             tags: content.tags, mood: content.mood, emotions: content.emotions,
-            activities: content.activities, measurements: content.measurements
+            activities: content.activities, measurements: content.measurements,
+            attachments: content.attachments, importantDay: content.importantDay, isPrivate: content.isPrivate
         )
         historyData = try JSONEncoder().encode(snapshot)
         occurredAt = content.occurredAt
@@ -120,6 +128,13 @@ final class JournalEntry {
         isFavorite = content.isFavorite
         isPinned = content.isPinned
         modifiedAt = .now
+    }
+
+    /// Mark historical snapshots without rewriting the entry's dates or observations.
+    func sealAsPrivate() throws {
+        guard var snapshot = history, snapshot.isPrivate != true else { return }
+        snapshot.isPrivate = true
+        historyData = try JSONEncoder().encode(snapshot)
     }
 
     private var history: EntryHistory? {
@@ -137,4 +152,7 @@ private struct EntryHistory: Codable {
     var emotions: [EmotionObservation]
     var activities: [ActivityObservation]
     var measurements: [MeasurementObservation]
+    var attachments: [JournalAttachment]?
+    var importantDay: String?
+    var isPrivate: Bool?
 }

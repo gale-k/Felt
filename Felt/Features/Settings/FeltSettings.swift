@@ -33,6 +33,11 @@ struct FeltSettings: View {
                     Picker("Mood icons", selection: $moodStyle) {
                         ForEach(MoodIconStyle.allCases) { Text($0.name).tag($0) }
                     }
+                    NavigationLink {
+                        TrackingSelectionSettings(page: .appearance)
+                    } label: {
+                        Label("Selection Styles", systemImage: "square.grid.2x2")
+                    }
                 }
                 Section("Today") {
                     ForEach(cards) { card in
@@ -55,14 +60,34 @@ struct FeltSettings: View {
                 }
                 Section {
                     NavigationLink {
+                        TrackingSelectionSettings(page: .logging)
+                    } label: {
+                        Label("Logging", systemImage: "list.bullet.rectangle")
+                    }
+                    NavigationLink {
                         DefinitionLibrary()
                     } label: {
                         Label("Tracking library", systemImage: "square.grid.2x2")
+                    }
+                    NavigationLink {
+                        WritingTemplateLibrary()
+                    } label: {
+                        Label("Writing Templates", systemImage: "doc.on.clipboard")
                     }
                 } header: {
                     Text("Tracking")
                 } footer: {
                     Text("Life, as it feels.")
+                }
+                Section("Privacy") {
+                    PrivateAccessButton()
+                    #if os(iOS)
+                    NavigationLink {
+                        SexualActivityHealthView()
+                    } label: {
+                        Label("Apple Health", systemImage: "heart.text.square")
+                    }
+                    #endif
                 }
             }
             .formStyle(.grouped)
@@ -73,6 +98,7 @@ struct FeltSettings: View {
                 }
             }
         }
+        .modifier(PrivateScreenCover())
     }
 
     static func dashboardOrder(_ raw: String) -> [DashboardCard] {

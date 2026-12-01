@@ -5,19 +5,31 @@ import SwiftUI
 struct EntryDetail: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
+    @Environment(\.sensitivePolicy) private var privacy
+    @Environment(PrivateJournalAccess.self) private var privateAccess
     @Query private var entries: [JournalEntry]
     @State private var composer: EntryComposerRequest?
     @State private var confirmingDeletion = false
     @State private var error: String?
+    #if os(iOS)
+    @State private var confirmsHealth = false
+    @State private var healthTask: Task<Void, Never>?
+    @State private var healthStatus: String?
+    #endif
 
     init(entryID: UUID) {
         _entries = Query(filter: #Predicate<JournalEntry> { $0.id == entryID })
     }
 
     var body: some View {
+        let entry = entries.first
+        let accessible = entry.flatMap { entry in
+            privacy.allows(entry.content, on: .journal, unlocked: privateAccess.isUnlocked, readable: entry.historyIsReadable)
+                ? entry : nil
+        }
         NavigationStack {
             Group {
-                if let entry = entries.first {
+                if let entry = accessible {
                     let content = entry.content
                     FeltPage {
                         FeltHeading(title: content.title.isEmpty && !content.note.isEmpty ? "Journal note" : content.displayTitle,
@@ -45,6 +57,15 @@ struct EntryDetail: View {
                                     .textSelection(.enabled)
                             }
                         }
+                        if let attachments = content.attachments, !attachments.isEmpty {
+                            FeltCard {
+                                Text("Attachments").font(.headline)
+                                JournalAttachmentRows(items: attachments, previewsRequireUnlock: privacy.containsSensitiveContent(content))
+                            }
+                        }
+                        if let importantDay = content.importantDay {
+                            detailBlock("Important day", lines: [importantDay])
+                        }
                         detailBlock("Emotions", lines: content.emotions.map { emotion in
                             if let intensity = emotion.intensity { return "\(emotion.name) · \(intensity)/5" }
                             return emotion.name
@@ -61,6 +82,8 @@ struct EntryDetail: View {
                             .foregroundStyle(FeltTheme.lately)
                         }
                     }
+                } else if entry != nil {
+                    PrivateRecordsLocked()
                 } else {
                     ContentUnavailableView("Entry unavailable", systemImage: "book.closed")
                 }
@@ -73,14 +96,22 @@ struct EntryDetail: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }.accessibilityIdentifier("journal.close")
                 }
-                if let entry = entries.first {
+                if let entry = accessible {
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
                             Button("Duplicate", systemImage: "plus.square.on.square") {
                                 composer = .duplicate(entry: entry)
                             }
                             .disabled(!entry.historyIsReadable)
-                            ShareLink(item: sharingText(entry.content))
+                            if privacy.allows(entry.content, on: .sharedReport, readable: entry.historyIsReadable) {
+                                ShareLink(item: sharingText(entry.content))
+                            }
+                            #if os(iOS)
+                            if privateAccess.isUnlocked && privacy.canSendSexualActivity(entry.content) && SexualActivityHealth.isAvailable {
+                                Button("Send Sexual Activity to Apple Health", systemImage: "heart.text.square") { confirmsHealth = true }
+                                    .disabled(healthTask != nil)
+                            }
+                            #endif
                             Button("Delete", systemImage: "trash", role: .destructive) {
                                 confirmingDeletion = true
                             }
@@ -99,6 +130,7 @@ struct EntryDetail: View {
                 }
             }
         }
+        .modifier(PrivateScreenCover())
         .sheet(item: $composer) { request in
             EntryComposer(request: request)
             #if os(macOS)
@@ -108,7 +140,7 @@ struct EntryDetail: View {
         .alert("Delete this entry?", isPresented: $confirmingDeletion) {
             Button("Cancel", role: .cancel) {}
             Button("Delete Entry", role: .destructive) {
-                if let entry = entries.first { delete(entry) }
+                if let entry = accessible { delete(entry) }
             }
             .accessibilityIdentifier("journal.confirmDelete")
         } message: {
@@ -119,7 +151,49 @@ struct EntryDetail: View {
         } message: {
             Text(error ?? "")
         }
+        #if os(iOS)
+        .confirmationDialog("Save Sexual Activity to Apple Health?", isPresented: $confirmsHealth, titleVisibility: .visible) {
+            if let accessible {
+                ForEach(SexualActivityHealth.Protection.allCases, id: \.rawValue) { protection in
+                    Button(protection.rawValue) { sendToHealth(accessible.content, protection: protection) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Apple Health receives the entry’s date and time and your protection choice.")
+        }
+        .alert("Apple Health", isPresented: Binding(
+            get: { healthStatus != nil }, set: { if !$0 { healthStatus = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(healthStatus ?? "") }
+        .onChange(of: privateAccess.isUnlocked) { _, unlocked in
+            if !unlocked {
+                healthTask?.cancel()
+                healthStatus = nil
+                confirmsHealth = false
+            }
+        }
+        .onDisappear { healthTask?.cancel() }
+        #endif
     }
+
+    #if os(iOS)
+    private func sendToHealth(_ content: EntryContent, protection: SexualActivityHealth.Protection) {
+        guard privateAccess.isUnlocked, healthTask == nil, privacy.canSendSexualActivity(content) else { return }
+        healthTask = Task {
+            defer { healthTask = nil }
+            do {
+                let sent = try await SexualActivityHealth.send(entryID: content.entryID, date: content.occurredAt, protection: protection)
+                if !Task.isCancelled && privateAccess.isUnlocked {
+                    healthStatus = sent ? "Saved Sexual Activity." : "A matching record is already in Apple Health."
+                }
+            } catch {
+                if !Task.isCancelled && privateAccess.isUnlocked { healthStatus = error.localizedDescription }
+            }
+        }
+    }
+    #endif
 
     @ViewBuilder
     private func detailBlock(_ title: String, lines: [String]) -> some View {

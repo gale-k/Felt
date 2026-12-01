@@ -11,6 +11,9 @@ struct DefinitionEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.modelContext) private var context
+    @Environment(\.sensitivePolicy) private var privacy
+    @Environment(PrivateJournalAccess.self) private var privateAccess
+    @Query(sort: \TrackingGroup.sortOrder) private var groups: [TrackingGroup]
     let request: DefinitionEditorRequest
     @State private var content: DefinitionContent
     @State private var rangeMin = ""
@@ -36,18 +39,21 @@ struct DefinitionEditor: View {
                         }
                     }
                     if content.kind == .emotion || content.kind == .activity {
-                        TextField("Group", text: $content.group, prompt: Text("Optional group"))
+                        Picker("Group", selection: $content.group) {
+                            Text("Ungrouped").tag("")
+                            ForEach(groupOptions) { group in
+                                Text(group.name).tag(group.name)
+                            }
+                        }
                     }
                 }
                 Section("Appearance") {
-                    TextField("Icon", text: $content.icon, prompt: Text("SF Symbol name or emoji"))
-                    HStack {
-                        TextField("Colour", text: $content.colorHex, prompt: Text("Hex, e.g. #A18AB6"))
-                        Circle()
-                            .fill(FeltTheme.color(colorPreview))
-                            .frame(width: 22, height: 22)
-                            .accessibilityHidden(true)
+                    if TrackingKind.selectableKinds.contains(content.kind) {
+                        TrackingIconField(icon: $content.icon, fallback: content.kind.selectionSymbol)
+                    } else {
+                        TextField("Icon", text: $content.icon, prompt: Text("SF Symbol name or emoji"))
                     }
+                    TrackingColourField(colour: $content.colorHex, fallback: defaultColor)
                 }
                 if content.kind == .measurement {
                     measurementSection
@@ -88,6 +94,11 @@ struct DefinitionEditor: View {
                 Text(problem ?? "")
             }
         }
+        .modifier(PrivateScreenCover())
+        .onChange(of: privateAccess.isUnlocked) { _, unlocked in
+            if !unlocked, privacy.isSensitive(groupName: content.group)
+                || request.definition.map({ privacy.hides($0, unlocked: false) }) == true { dismiss() }
+        }
         #if os(macOS)
         .frame(minWidth: 440, minHeight: content.kind == .measurement ? 540 : 370)
         #endif
@@ -106,9 +117,17 @@ struct DefinitionEditor: View {
         .number.locale(locale).grouping(.never).precision(.significantDigits(1...17))
     }
 
-    private var colorPreview: String {
-        if content.kind == .mood && content.colorHex.isEmpty { return content.category.colorHex }
-        return content.colorHex
+    private var groupOptions: [TrackingGroup] {
+        // The existing group still appears while editing a member of an archived group.
+        groups.filter {
+            $0.kind == content.kind && (!$0.isArchived || $0.name == content.group)
+                && (privateAccess.isUnlocked || !privacy.isSensitive(groupID: $0.id))
+        }
+    }
+
+    private var defaultColor: String {
+        if content.kind == .mood { return content.category.colorHex }
+        return groupOptions.first { $0.name == content.group }?.colorHex ?? ""
     }
 
     private func save() {
@@ -116,13 +135,11 @@ struct DefinitionEditor: View {
         updated.icon = content.icon.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.group = content.group.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let colour = content.colorHex.trimmingCharacters(in: .whitespacesAndNewlines)
-        let digits = colour.starts(with: "#") ? String(colour.dropFirst()) : colour
-        guard colour.isEmpty || (digits.count == 6 && UInt32(digits, radix: 16) != nil) else {
+        guard let colour = TrackingColourField.normalised(content.colorHex) else {
             problem = "Enter a six-digit colour such as #A18AB6, or leave the colour empty."
             return
         }
-        updated.colorHex = colour.isEmpty ? "" : "#" + digits.uppercased()
+        updated.colorHex = colour
 
         if updated.kind == .measurement {
             guard let configuration = parseMeasurement() else { return }

@@ -147,12 +147,13 @@ final class TrackingDefinition {
         )
     }
 
-    func emotionObservation(intensity: Int? = nil) -> EmotionObservation {
-        EmotionObservation(id: id, name: name, icon: icon, colorHex: colorHex, intensity: intensity)
+    // Capture the effective colour, including an inherited group tint, at logging time.
+    func emotionObservation(intensity: Int? = nil, resolvedColor: String? = nil) -> EmotionObservation {
+        EmotionObservation(id: id, name: name, icon: icon, colorHex: resolvedColor ?? colorHex, intensity: intensity)
     }
 
-    func activityObservation(note: String = "") -> ActivityObservation {
-        ActivityObservation(id: id, name: name, icon: icon, colorHex: colorHex, group: group, note: note)
+    func activityObservation(note: String = "", resolvedColor: String? = nil) -> ActivityObservation {
+        ActivityObservation(id: id, name: name, icon: icon, colorHex: resolvedColor ?? colorHex, group: group, note: note)
     }
 
     func measurementObservation(value: Double) -> MeasurementObservation {

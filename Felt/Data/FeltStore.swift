@@ -9,9 +9,46 @@ enum FeltSchemaV1: VersionedSchema {
     }
 }
 
+enum FeltSchemaV2: VersionedSchema {
+    static var versionIdentifier = Schema.Version(2, 0, 0)
+
+    static var models: [any PersistentModel.Type] {
+        FeltSchemaV1.models + [TrackingGroup.self, TrackingPreferences.self]
+    }
+}
+
+enum FeltSchemaV3: VersionedSchema {
+    static var versionIdentifier = Schema.Version(3, 0, 0)
+
+    static var models: [any PersistentModel.Type] {
+        FeltSchemaV2.models + [TrackingCatalogueBinding.self, ActivityGroupMembership.self, JournalWritingTemplate.self]
+    }
+}
+
+enum FeltSchemaV4: VersionedSchema {
+    static var versionIdentifier = Schema.Version(4, 0, 0)
+
+    static var models: [any PersistentModel.Type] {
+        FeltSchemaV3.models + [SensitiveGroupPreference.self]
+    }
+}
+
+/// Existing libraries begin with every previous logging placement intact.
+enum FeltSchemaV5: VersionedSchema {
+    static var versionIdentifier = Schema.Version(5, 0, 0)
+    static var models: [any PersistentModel.Type] { FeltSchemaV4.models + [ActivityGroupExclusion.self] }
+}
+
 enum FeltMigrationPlan: SchemaMigrationPlan {
-    static var schemas: [any VersionedSchema.Type] { [FeltSchemaV1.self] }
-    static var stages: [MigrationStage] { [] }
+    static var schemas: [any VersionedSchema.Type] {
+        [FeltSchemaV1.self, FeltSchemaV2.self, FeltSchemaV3.self, FeltSchemaV4.self, FeltSchemaV5.self]
+    }
+    static var stages: [MigrationStage] {
+        [.lightweight(fromVersion: FeltSchemaV1.self, toVersion: FeltSchemaV2.self),
+         .lightweight(fromVersion: FeltSchemaV2.self, toVersion: FeltSchemaV3.self),
+         .lightweight(fromVersion: FeltSchemaV3.self, toVersion: FeltSchemaV4.self),
+         .lightweight(fromVersion: FeltSchemaV4.self, toVersion: FeltSchemaV5.self)]
+    }
 }
 
 enum FeltStoreError: LocalizedError, Equatable {
@@ -22,6 +59,7 @@ enum FeltStoreError: LocalizedError, Equatable {
     case unreadableHistory
     case emptyName
     case changedDefinitionKind
+    case duplicateGroup
     case unscheduledDay
     case unsupportedDraft
     case draftOccupied
@@ -35,6 +73,7 @@ enum FeltStoreError: LocalizedError, Equatable {
         case .unreadableHistory: "Some recorded details could not be read. The entry was kept as it was."
         case .emptyName: "Enter a name before saving."
         case .changedDefinitionKind: "Choose the original tracking type before saving."
+        case .duplicateGroup: "A group with this name already exists."
         case .unscheduledDay: "This habit was not scheduled for that day."
         case .unsupportedDraft: "This draft was created by a different version of Felt."
         case .draftOccupied: "Another unfinished entry is already saved on this device."
@@ -51,7 +90,7 @@ enum FeltStore {
     #endif
 
     static func makeContainer(inMemory: Bool = false, storeURL: URL? = nil) throws -> ModelContainer {
-        let schema = Schema(versionedSchema: FeltSchemaV1.self)
+        let schema = Schema(versionedSchema: FeltSchemaV5.self)
         let configuration: ModelConfiguration
         if let storeURL {
             configuration = ModelConfiguration("Felt", schema: schema, url: storeURL, cloudKitDatabase: .none)
@@ -67,21 +106,231 @@ enum FeltStore {
         return container
     }
 
+    /// The seed revision is committed with the changes. Relaunching can't undo edits,
+    /// revive an archived group, or insert a starter skipped because of a name clash.
     static func seedDefinitions(in context: ModelContext) throws {
-        let knownIDs = Set(try context.fetch(FetchDescriptor<TrackingDefinition>()).map(\.id))
-
-        // Stable IDs let seed replay fill gaps without replacing a person's
-        // edits or archive decisions. A synced library will also need deduplication.
+        let preferences = try context.fetch(FetchDescriptor<TrackingPreferences>()).first
+        guard (preferences?.starterRevision ?? 0) < StarterDefinitions.revision else { return }
+        let definitions = try context.fetch(FetchDescriptor<TrackingDefinition>())
+        let groups = try context.fetch(FetchDescriptor<TrackingGroup>())
         try commit(in: context) {
-            for starter in StarterDefinitions.all where !knownIDs.contains(starter.id) {
-                context.insert(TrackingDefinition(id: starter.id, content: starter.content))
+            let preferences = preferences ?? {
+                let inserted = TrackingPreferences()
+                context.insert(inserted)
+                return inserted
+            }()
+            if preferences.starterRevision < 2 {
+                refreshStarterDefinitions(definitions, fresh: definitions.isEmpty, in: context)
+                try seedGroups(groups, in: context)
+            }
+            if preferences.starterRevision < 3 {
+                try updateGroupedLoggingStarters(in: context)
+            } else if preferences.starterRevision < 4 {
+                try refreshGroupedStarterIcons(in: context)
+            }
+            if preferences.starterRevision < 5 { try seedTrackingCatalogue(in: context) }
+            if preferences.starterRevision < 6 {
+                try seedPrivateMeasurements(in: context)
+                try SensitiveJournalPolicy.load(in: context).sealExistingEntries(in: context)
+            }
+            if preferences.starterRevision < 7 { try consolidateStarterGroups(in: context) }
+            preferences.markSeedRevision(StarterDefinitions.revision)
+        }
+    }
+
+    static func saveSelectionConfiguration(
+        _ configuration: SelectionConfiguration, for kind: TrackingKind,
+        preferences: TrackingPreferences, in context: ModelContext
+    ) throws {
+        try commit(in: context) { preferences.apply(configuration, for: kind) }
+    }
+
+    static func saveGroup(
+        _ content: TrackingGroupContent, kind: TrackingKind, editing existing: TrackingGroup? = nil,
+        in context: ModelContext
+    ) throws {
+        var content = content
+        content.name = content.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.name.isEmpty else { throw FeltStoreError.emptyName }
+        let groups = try context.fetch(FetchDescriptor<TrackingGroup>())
+        if content.name != existing?.name, groups.contains(where: {
+            $0.kind == kind && $0.id != existing?.id && $0.name.localizedStandardCompare(content.name) == .orderedSame
+        }) {
+            throw FeltStoreError.duplicateGroup
+        }
+
+        var members: [TrackingDefinition] = []
+        if let existing, existing.name != content.name {
+            let oldName = existing.name
+            members = try context.fetch(FetchDescriptor<TrackingDefinition>(predicate: #Predicate { $0.group == oldName }))
+                .filter { $0.kind == kind }
+        }
+        try commit(in: context) {
+            if let existing {
+                for member in members {
+                    var revised = member.content
+                    revised.group = content.name
+                    member.apply(revised)
+                }
+                existing.apply(content)
+            } else {
+                context.insert(TrackingGroup(kind: kind, content: content))
             }
         }
     }
 
+    static func reorderGroups(_ groups: [TrackingGroup], in context: ModelContext) throws {
+        try commit(in: context) {
+            for (index, group) in groups.enumerated() where group.sortOrder != index {
+                var revised = group.content
+                revised.sortOrder = index
+                group.apply(revised)
+            }
+        }
+    }
+
+    private static func refreshStarterDefinitions(_ definitions: [TrackingDefinition], fresh: Bool, in context: ModelContext) {
+        let byID = Dictionary(grouping: definitions, by: \.id)
+        var currentNames = Dictionary(grouping: definitions, by: { $0.kind }).mapValues { definitions in
+            Dictionary(grouping: definitions, by: { nameKey($0.name) }).mapValues(\.count)
+        }
+
+        for starter in StarterDefinitions.all {
+            let target = starter.content
+            let targetKey = nameKey(target.name)
+            let taken = currentNames[target.kind, default: [:]][targetKey, default: 0] > 0
+            if let existing = byID[starter.id]?.first {
+                guard let legacy = starter.legacy else { continue }
+                var revised = existing.content
+                var changed = false
+
+                // An old generic icon can be recognised by its original value.
+                // Custom empty icons, symbols and emoji are all kept.
+                if existing.icon == legacy.icon, existing.icon != target.icon {
+                    revised.icon = target.icon
+                    changed = true
+                }
+                if existing.name == legacy.name, existing.name != target.name, !taken {
+                    currentNames[target.kind, default: [:]][nameKey(existing.name), default: 0] -= 1
+                    currentNames[target.kind, default: [:]][targetKey, default: 0] += 1
+                    revised.name = target.name
+                    changed = true
+                }
+                // Ungrouped was the only default in v1. Only move a still-default
+                // definition so a customised item's empty group remains meaningful.
+                if existing.group == legacy.group, existing.group != target.group,
+                   existing.name == legacy.name, existing.icon == legacy.icon, existing.colorHex == legacy.colorHex {
+                    revised.group = target.group
+                    changed = true
+                }
+                if changed { existing.apply(revised) }
+            } else {
+                // Keep the user's copy of a newly introduced emotion. Existing
+                // activity names intentionally include University in two groups.
+                if taken && (target.kind == .emotion || (fresh && target.kind == .activity)) { continue }
+                context.insert(TrackingDefinition(id: starter.id, content: target))
+                currentNames[target.kind, default: [:]][targetKey, default: 0] += 1
+            }
+        }
+    }
+
+    private static func seedGroups(_ existing: [TrackingGroup], in context: ModelContext) throws {
+        let definitions = try context.fetch(FetchDescriptor<TrackingDefinition>())
+        for kind in [TrackingKind.emotion, .activity] {
+            var names = Set(existing.filter { $0.kind == kind }.map(\.name))
+            let defaults = StarterDefinitions.groups.filter { $0.kind == kind }
+            for group in defaults where names.insert(group.content.name).inserted {
+                context.insert(TrackingGroup(id: group.id, kind: kind, content: group.content))
+            }
+
+            // V1 represents user-created groups by name on their member definitions.
+            let custom = Set(definitions.filter { $0.kind == kind && !$0.group.isEmpty }.map(\.group))
+            let nextOrder = max(defaults.count - 1, existing.filter { $0.kind == kind }.map(\.sortOrder).max() ?? -1) + 1
+            for (index, name) in custom.subtracting(names).sorted().enumerated() {
+                context.insert(TrackingGroup(kind: kind, content: .init(name: name, sortOrder: nextOrder + index)))
+            }
+        }
+    }
+
+    private static func updateGroupedLoggingStarters(in context: ModelContext) throws {
+        let definitions = try context.fetch(FetchDescriptor<TrackingDefinition>())
+        var groups = try context.fetch(FetchDescriptor<TrackingGroup>()).filter { $0.kind == .activity }
+        let oldGroups = StarterDefinitions.groups.filter { $0.kind == .activity }
+        let original = Dictionary(uniqueKeysWithValues: oldGroups.map { ($0.id, $0.content.sortOrder) })
+        let keptDefaultOrder = groups.allSatisfy { group in
+            original[group.id].map { $0 == group.sortOrder } ?? true
+        }
+        var next = (groups.map(\.sortOrder).max() ?? -1) + 1
+        for (index, starter) in GroupedLoggingStarters.newGroups.enumerated() where !groups.contains(where: { $0.name == starter.name }) {
+            let group = TrackingGroup(id: StarterDefinitions.identifier(9, index), kind: .activity,
+                                      content: .init(name: starter.name, icon: starter.icon,
+                                                     colorHex: starter.colour, sortOrder: next))
+            context.insert(group)
+            groups.append(group)
+            next += 1
+        }
+        if keptDefaultOrder {
+            let leading = GroupedLoggingStarters.sectionOrder.compactMap { name in groups.first { $0.name == name } }
+            let ids = Set(leading.map(\.id))
+            let remainder = groups.filter { !ids.contains($0.id) }.sorted { $0.sortOrder < $1.sortOrder }
+            for (index, group) in (leading + remainder).enumerated() {
+                var content = group.content
+                content.sortOrder = index
+                group.apply(content)
+            }
+        }
+
+        let existing = Dictionary(grouping: definitions, by: \.id)
+        let archived = Set(groups.filter(\.isArchived).map(\.name))
+        for starter in StarterDefinitions.all where starter.content.kind == .activity {
+            let prior = starter.content
+            guard let item = existing[starter.id]?.first, let destination = GroupedLoggingStarters.destination(for: prior),
+                  groups.contains(where: { $0.name == destination }),
+                  !archived.contains(prior.group), !archived.contains(destination),
+                  item.name == prior.name, item.icon == prior.icon, item.colorHex == prior.colorHex,
+                  item.group == prior.group, item.sortOrder == prior.sortOrder else { continue }
+            // Only untouched stock assignments move. Group names and all
+            // journal snapshots retain their IDs and historical meaning.
+            var content = item.content
+            content.group = destination
+            item.apply(content)
+        }
+        var names = Dictionary(grouping: definitions, by: \.kind)
+            .mapValues { Set($0.map { nameKey($0.name) }) }
+        for starter in GroupedLoggingStarters.items {
+            let item = starter.content
+            let aliases = GroupedLoggingStarters.names(matching: item.name).map(nameKey)
+            guard existing[starter.id] == nil,
+                  aliases.allSatisfy({ !names[item.kind, default: []].contains($0) }),
+                  item.kind != .activity || !archived.contains(item.group) else { continue }
+            context.insert(TrackingDefinition(id: starter.id, content: item))
+            names[item.kind, default: []].insert(nameKey(item.name))
+        }
+    }
+
+    private static func refreshGroupedStarterIcons(in context: ModelContext) throws {
+        let definitions = try context.fetch(FetchDescriptor<TrackingDefinition>())
+        let byID = Dictionary(grouping: definitions, by: \.id)
+        for (slot, previousIcon) in GroupedLoggingStarters.previousIcons {
+            let id = StarterDefinitions.identifier(7, slot)
+            guard let definition = byID[id]?.first,
+                  let target = GroupedLoggingStarters.items.first(where: { $0.id == id })?.content,
+                  definition.icon == previousIcon, definition.name == target.name,
+                  definition.group == target.group, definition.colorHex == target.colorHex else { continue }
+            var revised = definition.content
+            revised.icon = target.icon
+            definition.apply(revised)
+        }
+    }
+
+    private static func nameKey(_ name: String) -> String {
+        name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+
     @discardableResult
     static func saveEntry(
-        _ content: EntryContent, editing existing: JournalEntry? = nil, in context: ModelContext
+        _ content: EntryContent, editing existing: JournalEntry? = nil, in context: ModelContext,
+        privacy: SensitiveJournalPolicy? = nil
     ) throws -> JournalEntry {
         try validate(content)
 
@@ -95,7 +344,13 @@ enum FeltStore {
 
         return try commit(in: context) {
             let entry = match ?? JournalEntry(id: id)
-            try entry.apply(content)
+            var revised = content
+            // A private entry stays protected across edits, even if the
+            // original tracking group is later moved or reclassified.
+            if match?.content.isPrivate == true || privacy?.containsSensitiveContent(content) == true {
+                revised.isPrivate = true
+            }
+            try entry.apply(revised)
             if match == nil { context.insert(entry) }
             return entry
         }
@@ -121,13 +376,59 @@ enum FeltStore {
 
         return try commit(in: context) {
             if let existing {
+                let moved = existing.kind == .activity && existing.group != content.group
                 existing.apply(content)
+                if moved {
+                    let privacy = try SensitiveJournalPolicy.load(in: context)
+                    if privacy.isSensitive(groupName: content.group) { try privacy.sealExistingEntries(in: context) }
+                }
                 return existing
             }
             let inserted = TrackingDefinition(content: content)
             context.insert(inserted)
             return inserted
         }
+    }
+
+    /// Keep a canonical option for future logging while retaining archived IDs
+    /// and the snapshots that historical charts still depend on.
+    static func mergeForFutureLogging(_ source: TrackingDefinition, into target: TrackingDefinition, in context: ModelContext) throws {
+        guard source.id != target.id, source.kind == target.kind, !target.isArchived else {
+            throw FeltStoreError.changedDefinitionKind
+        }
+        try commit(in: context) {
+            try retireDuplicateForLogging(source, into: target, in: context)
+        }
+    }
+
+    /// Share the merge operation with seed upgrades while committing just once.
+    /// Current aliases and secondary placements follow the retained definition.
+    static func retireDuplicateForLogging(_ source: TrackingDefinition, into target: TrackingDefinition, in context: ModelContext) throws {
+        let sourceID = source.id
+        let targetID = target.id
+        let bindings = try context.fetch(FetchDescriptor<TrackingCatalogueBinding>(
+            predicate: #Predicate { $0.targetID == sourceID }
+        ))
+        for binding in bindings { binding.redirect(to: targetID) }
+        let oldLinks = try context.fetch(FetchDescriptor<ActivityGroupMembership>(
+            predicate: #Predicate { $0.definitionID == sourceID }
+        ))
+        let currentLinks = try context.fetch(FetchDescriptor<ActivityGroupMembership>(
+            predicate: #Predicate { $0.definitionID == targetID }
+        ))
+        var occupied = Set(currentLinks.map(\.groupID))
+        for link in oldLinks {
+            if occupied.insert(link.groupID).inserted { link.redirect(to: targetID) }
+            else { context.delete(link) }
+        }
+        var retired = source.content
+        retired.isArchived = true
+        if source.isFavorite && !target.isFavorite {
+            var canonical = target.content
+            canonical.isFavorite = true
+            target.apply(canonical)
+        }
+        source.apply(retired)
     }
 
     static func reorderDefinitions(_ definitions: [TrackingDefinition], in context: ModelContext) throws {
@@ -171,6 +472,8 @@ enum FeltStore {
 
     private static func validate(_ content: EntryContent) throws {
         guard content.hasContent else { throw FeltStoreError.emptyEntry }
+        let attachmentBytes = content.attachments?.reduce(0) { $0 + $1.data.count } ?? 0
+        guard attachmentBytes <= JournalAttachment.byteLimit else { throw JournalAttachment.Failure.tooLarge }
 
         guard Set(content.emotions.map(\.id)).count == content.emotions.count,
               Set(content.activities.map(\.id)).count == content.activities.count,
@@ -185,7 +488,7 @@ enum FeltStore {
         }) else { throw FeltStoreError.invalidMeasurement }
     }
 
-    private static func commit<T>(in context: ModelContext, _ changes: () throws -> T) throws -> T {
+    static func commit<T>(in context: ModelContext, _ changes: () throws -> T) throws -> T {
         do {
             let result = try changes()
             if context.hasChanges { try context.save() }

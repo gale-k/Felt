@@ -7,7 +7,7 @@ enum EntryIntent {
     fileprivate static func forContent(_ content: EntryContent) -> Self {
         if content.mood != nil { return .mood }
         if !content.title.isEmpty || !content.note.isEmpty { return .note }
-        return content.activities.isEmpty ? .measurement : .activity
+        return content.activities.isEmpty && content.emotions.isEmpty ? .measurement : .activity
     }
 }
 
@@ -36,22 +36,55 @@ struct EntryComposerRequest: Identifiable {
     }
 }
 
+private enum ComposerSheet: Identifiable {
+    case definition(DefinitionEditorRequest)
+    case writing
+    case measurement(MeasurementSelection)
+    case catalogue
+
+    var id: String {
+        switch self {
+        case .definition(let request): request.id.uuidString
+        case .writing: "writing"
+        case .measurement(let measurement): measurement.id.uuidString
+        case .catalogue: "catalogue"
+        }
+    }
+}
+
 struct EntryComposer: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.modelContext) private var context
     @Environment(\.timeZone) private var timeZone
+    @Environment(\.sensitivePolicy) private var privacy
+    @Environment(PrivateJournalAccess.self) private var privateAccess
+    @AppStorage("felt.logging.emotionSubgroups") private var emotionSubgroups = false
     @Query(sort: \TrackingDefinition.sortOrder) private var definitions: [TrackingDefinition]
+    @Query(sort: \TrackingGroup.sortOrder) private var groups: [TrackingGroup]
+    @Query private var libraryBindings: [TrackingCatalogueBinding]
+    @Query private var memberships: [ActivityGroupMembership]
+    @Query private var catalogueExclusions: [ActivityGroupExclusion]
+    @Query private var preferences: [TrackingPreferences]
+    @Query private var recentEntries: [JournalEntry]
 
     private let request: EntryComposerRequest
-    @State private var intent: EntryIntent
+    @State private var search = ""
+    @State private var showsConcealedGroups = false
+    @FocusState private var searchFocused: Bool
+    @State private var scrollRequest: String?
+    @State private var inlineMeasurement: MeasurementSelection?
+    @State private var editingSlider: UUID?
     @State private var content: EntryContent
     @State private var tagsText: String
     @State private var showsWriting: Bool
-    @State private var showsObservations: Bool
+    @State private var recording = false
+    @State private var showsMeasurements: Bool
+    @State private var showsObservationDetails = false
+    @State private var usage = TrackingUsage()
     @State private var showsDetails = false
     @State private var showsMoreMoods = false
-    @State private var measurement: MeasurementSelection?
+    @State private var activeSheet: ComposerSheet?
     @State private var pendingDraft: EntryContent?
     @State private var showsDraftPrompt = false
     @State private var canWriteDraft = false
@@ -62,34 +95,37 @@ struct EntryComposer: View {
 
     init(request: EntryComposerRequest) {
         self.request = request
-        _intent = State(initialValue: request.intent)
+        switch request.intent {
+        case .note: _scrollRequest = State(initialValue: "writing")
+        case .measurement: _scrollRequest = State(initialValue: "measurements")
+        default: _scrollRequest = State(initialValue: nil)
+        }
         _content = State(initialValue: request.content)
         _tagsText = State(initialValue: request.content.tags.joined(separator: ", "))
-        _showsWriting = State(initialValue: request.intent == .note || !request.content.note.isEmpty || !request.content.title.isEmpty)
-        _showsObservations = State(initialValue: request.intent == .activity || request.intent == .measurement ||
-            !request.content.emotions.isEmpty || !request.content.activities.isEmpty || !request.content.measurements.isEmpty)
+        _showsWriting = State(initialValue: request.intent == .note || !request.content.note.isEmpty ||
+            !request.content.title.isEmpty || request.content.attachments?.isEmpty == false)
+        _showsMeasurements = State(initialValue: request.intent == .measurement || !request.content.measurements.isEmpty)
+        // Ranking only needs recent committed entries. Historical storage never
+        // needs a full scan when opening or changing a draft.
+        var recent = FetchDescriptor<JournalEntry>(sortBy: [SortDescriptor(\.occurredAt, order: .reverse)])
+        recent.fetchLimit = 80
+        _recentEntries = Query(recent)
     }
 
     var body: some View {
         NavigationStack {
-            Form {
-                if intent == .mood {
-                    moodSection
+            Group {
+                if needsPrivateAccess {
+                    PrivateRecordsLocked()
+                } else {
+                    loggingPage
+                        #if os(iOS)
+                        // The catalogue owns its search keyboard while it covers
+                        // the logger. Keep the underlying group layout in place.
+                        .ignoresSafeArea(activeSheet?.id == ComposerSheet.catalogue.id ? .keyboard : [], edges: .bottom)
+                        #endif
                 }
-                if intent == .activity || intent == .measurement || intent == .mood {
-                    observationsSection
-                }
-                writingSection
-                if intent == .note {
-                    observationsSection
-                }
-                if intent != .mood {
-                    moodSection
-                }
-                detailsSection
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
             .background(FeltTheme.canvas)
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(request.existingEntry == nil ? "log" : "edit entry.")
@@ -99,24 +135,32 @@ struct EntryComposer: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
+                        .disabled(recording)
                         .accessibilityIdentifier("composer.close")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save", action: save)
                         .buttonStyle(.borderedProminent)
-                        .disabled(!canSave || committed)
+                        .disabled(!canSave || committed || recording)
                         .accessibilityIdentifier("composer.save")
                 }
             }
             .tint(FeltTheme.identity)
-            .sheet(item: $measurement) { selection in
-                MeasurementValueEditor(selection: selection) { observation in
-                    if let index = content.measurements.firstIndex(where: { $0.id == observation.id }) {
-                        content.measurements[index] = observation
-                    } else {
-                        content.measurements.append(observation)
+            .interactiveDismissDisabled(recording)
+            .sheet(item: $activeSheet) { sheet in
+                Group {
+                    switch sheet {
+                    case .definition(let request):
+                        DefinitionEditor(request: request)
+                    case .writing:
+                        ExpandedJournalEditor(note: $content.note)
+                    case .measurement(let selection):
+                        MeasurementValueEditor(selection: selection, onSave: recordMeasurement)
+                    case .catalogue:
+                        StarterGroupCatalogue()
                     }
                 }
+                .modifier(PrivateScreenCover())
             }
             .alert("Continue your draft?", isPresented: $showsDraftPrompt) {
                 Button("Continue Draft") { resumeDraft() }
@@ -136,27 +180,80 @@ struct EntryComposer: View {
                 Text(problem ?? "")
             }
             .task { loadDraftIfNeeded() }
-            .onChange(of: content) { _, _ in storeDraft() }
+            .task(id: recentEntries.map(\.modifiedAt)) { refreshUsage() }
+            .onChange(of: privateAccess.isUnlocked) { _, unlocked in
+                refreshUsage()
+                if !unlocked {
+                    showsConcealedGroups = false
+                    search = ""
+                    activeSheet = nil
+                    inlineMeasurement = nil
+                }
+            }
+            .onChange(of: content) { _, _ in
+                // Keep protection once a draft has held sensitive details.
+                if content.isPrivate != true && privacy.containsSensitiveContent(content) { content.isPrivate = true }
+                storeDraft()
+            }
             .onChange(of: tagsText) { _, value in content.tags = Self.tags(in: value) }
         }
+        .modifier(PrivateScreenCover())
         #if os(macOS)
         .frame(minWidth: 550, minHeight: 590)
         #endif
     }
 
-    private var canSave: Bool {
-        guard pendingDraft == nil else { return false }
-        switch intent {
-        case .mood:
-            // Existing entries can retain standalone information when their mood is removed.
-            return content.mood != nil || (request.existingEntry != nil && content.hasContent)
-        case .note, .activity, .measurement:
-            return content.hasContent
+    private var loggingPage: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    moodSection.id("mood")
+                    HStack(spacing: 6) {
+                        loggingSearch
+                        PrivateAccessButton().labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    }
+                    if privateAccess.isUnlocked && privacy.hasConcealedGroups {
+                        Toggle("Show concealed groups", isOn: $showsConcealedGroups).font(.subheadline)
+                    }
+                    // Lay out the group sections with the other scroll targets.
+                    // Nesting the tile grids in a lazy stack can stall scrolling.
+                    selectionSections
+                    if searchTerm.isEmpty {
+                        Divider().overlay(FeltTheme.rule)
+                        measurementSection.id("measurements")
+                        Divider().overlay(FeltTheme.rule)
+                        writingSection.id("writing")
+                        Divider().overlay(FeltTheme.rule)
+                        detailsSection
+                    }
+                }
+                .frame(maxWidth: 760)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity)
+            }
+            .task(id: scrollRequest) {
+                // Jump once for the shortcut. The keyboard can then resize
+                // the scroll view without a bound position fighting it.
+                if let scrollRequest { proxy.scrollTo(scrollRequest, anchor: .top) }
+            }
         }
     }
 
+    private var needsPrivateAccess: Bool { !privateAccess.isUnlocked && privacy.containsSensitiveContent(content) }
+    private var canSave: Bool { pendingDraft == nil && !needsPrivateAccess && content.hasContent }
+
+    private func refreshUsage() {
+        usage = TrackingUsage(entries: recentEntries.filter {
+            privacy.allows($0.content, on: .journal, unlocked: privateAccess.isUnlocked, readable: $0.historyIsReadable)
+        })
+    }
+
     private var moodSection: some View {
-        Section {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("How are you feeling?")
+                .font(.system(.title2, design: .serif, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
             if let selected = content.mood {
                 HStack(spacing: 10) {
                     MoodGlyph(score: selected.score, colorHex: selected.colorHex, icon: selected.icon, size: 32)
@@ -194,16 +291,6 @@ struct EntryComposer: View {
                     }
                 }
             }
-            if intent == .mood && content.mood == nil && request.existingEntry == nil {
-                Button("Log without a mood") {
-                    intent = .note
-                    showsWriting = true
-                }
-                .buttonStyle(.borderless)
-            }
-        } header: {
-            Text(intent == .mood ? "How are you feeling?" : "Mood · Optional")
-                .textCase(nil)
         }
     }
 
@@ -268,112 +355,347 @@ struct EntryComposer: View {
     }
 
     private var writingSection: some View {
-        Section {
-            DisclosureGroup("Writing", isExpanded: $showsWriting) {
+        DisclosureGroup("Writing and attachments", isExpanded: Binding {
+            showsWriting
+        } set: { expanded in
+            if !recording { showsWriting = expanded }
+        }) {
+            VStack(alignment: .leading, spacing: 10) {
                 TextField("Title", text: $content.title)
+                    .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("composer.title")
                 TextField("Write a note…", text: $content.note, axis: .vertical)
-                    .lineLimit(4...12)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(3...10)
                     .accessibilityIdentifier("composer.note")
+                HStack {
+                    Button("Expand editor", systemImage: "arrow.up.left.and.arrow.down.right") {
+                        activeSheet = .writing
+                    }
+                    JournalTemplateMenu(note: $content.note)
+                }
+                .buttonStyle(.borderless)
+                JournalAttachments(items: $content.attachments, recording: $recording,
+                                   previewsRequireUnlock: privacy.containsSensitiveContent(content))
+            }
+            .padding(.top, 9)
+        }
+        .font(.subheadline)
+    }
+
+    private var searchTerm: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var loggingSearch: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+            TextField("Search emotions and activities", text: $search,
+                      prompt: Text("Search emotions and activities").foregroundStyle(FeltTheme.mutedInk))
+                .textFieldStyle(.plain)
+                .autocorrectionDisabled()
+                .focused($searchFocused)
+                .onSubmit { searchFocused = false }
+                .accessibilityIdentifier("composer.search")
+            if !search.isEmpty {
+                Button {
+                    search = ""
+                    searchFocused = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill").frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+                .accessibilityIdentifier("composer.search.clear")
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, search.isEmpty ? 12 : 0)
+        .frame(minHeight: 44)
+        .background(FeltTheme.surface, in: .rect(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(FeltTheme.rule) }
+        .disabled(recording)
+    }
+
+    @ViewBuilder
+    private var selectionSections: some View {
+        let emotions = TrackingSelection(kind: .emotion, definitions: definitions, groups: groups, bindings: libraryBindings)
+        let visibleDefinitions = definitions.filter { !privacy.hides($0, unlocked: privateAccess.isUnlocked, showConcealed: showsConcealedGroups) }
+        let visibleGroups = groups.filter { group in
+            (privateAccess.isUnlocked || !privacy.isSensitive(groupID: group.id))
+                && (showsConcealedGroups || !privacy.conceals(groupID: group.id))
+        }
+        let activities = TrackingSelection(kind: .activity, definitions: visibleDefinitions, groups: visibleGroups,
+                                           memberships: memberships, bindings: libraryBindings, exclusions: catalogueExclusions)
+        let activitySections = activities.loggingSections(matching: searchTerm)
+        let emotionMatches = emotions.matching(emotions.available, query: searchTerm)
+        let searching = !searchTerm.isEmpty
+        if !searching || !emotionMatches.isEmpty {
+            if emotionSubgroups && !searching {
+                Text("Emotions").font(.headline).accessibilityAddTraits(.isHeader)
+                ForEach(emotions.loggingSections(matching: "")) { section in
+                    grouped(section, library: emotions)
+                }
+            } else {
+                let preferred = emotions.quickItems(source: .suggested, usage: usage)
+                let preferredIDs = Set(preferred.map(\.id))
+                let items = searching ? emotionMatches : preferred + emotions.available.filter { !preferredIDs.contains($0.id) }
+                let section = LoggingSection(id: "emotions", title: "Emotions", icon: "heart",
+                                             groupName: "", items: items)
+                grouped(section, library: emotions, limit: 15)
+            }
+        }
+        ForEach(activitySections) { section in
+            grouped(section, library: activities)
+        }
+        if searching, emotionMatches.isEmpty, activitySections.isEmpty {
+            ContentUnavailableView.search(text: searchTerm)
+        }
+        if !searching {
+            Button("Add Group", systemImage: "folder.badge.plus") { activeSheet = .catalogue }
+                .buttonStyle(.borderless)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("composer.catalogue")
+            unavailableSelections(emotions)
+            unavailableSelections(activities)
+            if !content.emotions.isEmpty || !content.activities.isEmpty {
+                observationDetailsSection
             }
         }
     }
 
-    private var observationsSection: some View {
-        Section {
-            DisclosureGroup("Emotions, activities and measurements", isExpanded: $showsObservations) {
-                NavigationLink {
-                    DefinitionPicker(
-                        title: "Emotions",
-                        definitions: activeDefinitions(for: .emotion),
-                        selectedIDs: Set(content.emotions.map(\.id)),
-                        onSelect: toggleEmotion
-                    )
-                } label: {
-                    Label("Emotions", systemImage: "heart")
-                }
-                ForEach(content.emotions, id: \.id) { observation in
-                    HStack {
-                        Menu {
-                            Button("No intensity") { setIntensity(nil, for: observation.id) }
-                            ForEach(1...5, id: \.self) { value in
-                                Button("\(value) of 5") { setIntensity(value, for: observation.id) }
-                            }
-                        } label: {
-                            if let value = observation.intensity {
-                                Text("\(observation.name) · \(value)/5")
-                            } else {
-                                Text(observation.name)
-                            }
-                        }
-                        .accessibilityHint("Set optional intensity")
-                        Spacer()
-                        removeButton(observation.name) { content.emotions.removeAll { $0.id == observation.id } }
-                    }
-                }
+    private func grouped(_ section: LoggingSection, library: TrackingSelection, limit: Int = 8) -> some View {
+        let settings = configuration(for: library.kind)
+        return LoggingGroup(section: section, library: library, usage: usage, style: settings.style,
+                            selected: content.selectionIDs(for: library.kind), searching: !searchTerm.isEmpty,
+                            initiallyCollapsed: library.kind == .emotion && settings.startsCollapsed, limit: limit,
+                            onToggle: { library.toggle($0, in: &content) }) {
+            let order = (definitions.filter { $0.kind == library.kind }.map(\.sortOrder).max() ?? -1) + 1
+            activeSheet = .definition(.init(content: .init(kind: library.kind, sortOrder: order, group: section.groupName)))
+        }
+    }
 
-                NavigationLink {
-                    DefinitionPicker(
-                        title: "Activities",
-                        definitions: activeDefinitions(for: .activity),
-                        selectedIDs: Set(content.activities.map(\.id)),
-                        onSelect: toggleActivity
-                    )
-                } label: {
-                    Label("Activities", systemImage: "circle.grid.2x2")
+    @ViewBuilder
+    private func unavailableSelections(_ library: TrackingSelection) -> some View {
+        let available = Set(library.available.map(\.id))
+        let items = library.selected(content).filter { !available.contains($0.id) }
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Previously selected \(library.kind.selectionTitle.lowercased())").font(.subheadline.weight(.medium))
+                SelectableTrackingItems(options: items, selectedIDs: Set(items.map(\.id)), style: .pills,
+                                        identifierPrefix: "composer.retained.\(library.kind.rawValue)", labelPrefix: "Remove") {
+                    content.removeSelection($0, for: library.kind)
+                }
+            }
+        }
+    }
+
+    private func configuration(for kind: TrackingKind) -> SelectionConfiguration {
+        preferences.first?.configuration(for: kind) ?? .defaults(for: kind)
+    }
+
+    private var observationDetailsSection: some View {
+        VStack(alignment: .leading) {
+            DisclosureGroup("Intensity and activity notes", isExpanded: $showsObservationDetails) {
+                ForEach(content.emotions) { observation in
+                    Menu {
+                        Button("No intensity") { setIntensity(nil, for: observation.id) }
+                        ForEach(1...5, id: \.self) { value in
+                            Button("\(value) of 5") { setIntensity(value, for: observation.id) }
+                        }
+                    } label: {
+                        if let value = observation.intensity {
+                            Text("\(observation.name) · \(value)/5")
+                        } else {
+                            Text(observation.name)
+                        }
+                    }
+                    .accessibilityHint("Set optional intensity")
                 }
                 ForEach($content.activities) { $observation in
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack {
-                            Text(observation.name)
-                            Spacer()
-                            removeButton(observation.name) {
-                                let id = observation.id
-                                content.activities.removeAll { $0.id == id }
-                            }
-                        }
-                        TextField("Activity note", text: $observation.note)
-                            .font(.subheadline)
-                            .accessibilityLabel("Note for \(observation.name)")
-                    }
+                    TextField("Note for \(observation.name)", text: $observation.note)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.subheadline)
                 }
+            }
+        }
+    }
 
-                Menu {
-                    ForEach(activeDefinitions(for: .measurement).filter { definition in
-                        !content.measurements.contains { $0.id == definition.id }
-                    }) { definition in
-                        Button(definition.name) { measurement = .definition(definition) }
+    private var measurementSection: some View {
+        let taken = Set(content.measurements.map(\.id))
+        let available = activeDefinitions(for: .measurement).filter { !taken.contains($0.id) }
+        let preferred = available.filter(\.isFavorite) + usage.ranked(available, byFrequency: true) + available
+        var seen: Set<UUID> = []
+        let quick = Array(preferred.filter { seen.insert($0.id).inserted }.prefix(4))
+        let quickIDs = Set(quick.map(\.id))
+        let remaining = available.filter { !quickIDs.contains($0.id) }
+
+        return VStack(alignment: .leading) {
+            DisclosureGroup("Measurements", isExpanded: $showsMeasurements) {
+                if !quick.isEmpty {
+                    WrappingSelectionLayout {
+                        ForEach(quick) { definition in
+                            Button {
+                                showMeasurement(.definition(definition))
+                            } label: {
+                                // The disclosure row's contextual Label style can squeeze
+                                // the title during the wrapping layout's ideal-size pass.
+                                HStack(spacing: 7) {
+                                    Image(systemName: "plus")
+                                        .foregroundStyle(FeltTheme.trace)
+                                        .accessibilityHidden(true)
+                                    Text(definition.name)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .font(.subheadline)
+                                .foregroundStyle(FeltTheme.ink)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .frame(minHeight: 44)
+                                .background(FeltTheme.traceWash, in: .capsule)
+                                .contentShape(.interaction, Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                } label: {
-                    Label("Add measurement", systemImage: "ruler")
                 }
-                .disabled(activeDefinitions(for: .measurement).allSatisfy { definition in
-                    content.measurements.contains { $0.id == definition.id }
-                })
-                ForEach(content.measurements, id: \.id) { observation in
+                if !remaining.isEmpty {
+                    Menu {
+                        ForEach(remaining) { definition in
+                            Button(definition.name) { showMeasurement(.definition(definition)) }
+                        }
+                    } label: {
+                        Label("Add Measurement", systemImage: "ruler")
+                    }
+                }
+                if let inlineMeasurement {
+                    inlineValue(inlineMeasurement)
+                }
+                ForEach(content.measurements) { observation in
                     HStack {
                         Button {
-                            measurement = .recorded(observation)
+                            showMeasurement(.recorded(observation))
                         } label: {
                             Text("\(observation.name) · \(observation.formattedValue)")
                         }
                         .buttonStyle(.borderless)
                         Spacer()
-                        removeButton(observation.name) { content.measurements.removeAll { $0.id == observation.id } }
+                        removeButton(observation.name) {
+                            content.measurements.removeAll { $0.id == observation.id }
+                            if inlineMeasurement?.id == observation.id { inlineMeasurement = nil }
+                        }
                     }
+                }
+                if quick.isEmpty && content.measurements.isEmpty {
+                    Text("Add measurements in the tracking library.")
+                        .font(.subheadline)
+                        .foregroundStyle(FeltTheme.mutedInk)
                 }
             }
         }
     }
 
+    private func showMeasurement(_ selection: MeasurementSelection) {
+        let range = selection.configuration
+        if let minimum = range.min, let maximum = range.max,
+           range.isValid, range.step <= maximum - minimum {
+            inlineMeasurement = selection
+        } else {
+            activeSheet = .measurement(selection)
+        }
+    }
+
+    @ViewBuilder
+    private func inlineValue(_ selection: MeasurementSelection) -> some View {
+        let configuration = selection.configuration
+        if let minimum = configuration.min, let maximum = configuration.max {
+            let recorded = content.measurements.first { $0.id == selection.id }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(selection.name)
+                    Spacer()
+                    Text(recorded?.formattedValue ?? "No value")
+                        .foregroundStyle(FeltTheme.mutedInk)
+                }
+                .font(.subheadline)
+                Slider(value: Binding {
+                    recorded?.value ?? minimum
+                } set: { value in
+                    // Slider can report its initial position when its view is built.
+                    // An unchanged minimum is saved only after actual interaction.
+                    if value != minimum || editingSlider == selection.id
+                        || content.measurements.contains(where: { $0.id == selection.id }) {
+                        recordInlineValue(value, selection: selection)
+                    }
+                }, in: minimum...maximum, step: configuration.step, label: {
+                    Text(selection.name)
+                }, minimumValueLabel: {
+                    Text(minimum.formatted()).font(.caption)
+                }, maximumValueLabel: {
+                    Text(maximum.formatted()).font(.caption)
+                }, onEditingChanged: { editing in
+                    if editing {
+                        editingSlider = selection.id
+                    } else if editingSlider == selection.id {
+                        editingSlider = nil
+                        if !content.measurements.contains(where: { $0.id == selection.id }) {
+                            recordInlineValue(minimum, selection: selection)
+                        }
+                    }
+                })
+                Button("Enter value") {
+                    activeSheet = .measurement(recorded.map(MeasurementSelection.recorded) ?? selection)
+                }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("composer.measurement.exact")
+            }
+            .padding(12)
+            .background(FeltTheme.surface, in: .rect(cornerRadius: 12))
+        }
+    }
+
+    private func recordInlineValue(_ value: Double, selection: MeasurementSelection) {
+        if var recorded = content.measurements.first(where: { $0.id == selection.id }) {
+            // SwiftUI can write the displayed value back while reconciling the
+            // slider. An identical reading is not a draft change.
+            guard recorded.value != value else { return }
+            recorded.value = value
+            recordMeasurement(recorded)
+        } else if case .definition(let definition) = selection {
+            recordMeasurement(definition.measurementObservation(value: value))
+        }
+    }
+
+    private func recordMeasurement(_ observation: MeasurementObservation) {
+        if let index = content.measurements.firstIndex(where: { $0.id == observation.id }) {
+            if content.measurements[index] != observation {
+                content.measurements[index] = observation
+            }
+        } else {
+            content.measurements.append(observation)
+        }
+    }
+
     private var detailsSection: some View {
-        Section {
+        VStack(alignment: .leading, spacing: 11) {
             DatePicker("Date and time", selection: $content.occurredAt)
                 // Dates remain editable in the journal's original zone after travelling.
                 .environment(\.timeZone, TimeZone(identifier: content.timeZoneIdentifier) ?? timeZone)
                 .accessibilityIdentifier("composer.date")
             DisclosureGroup("Tags and options", isExpanded: $showsDetails) {
-                TextField("Tags separated by commas", text: $tagsText)
+                TextField("Tags separated by commas", text: $tagsText).textFieldStyle(.roundedBorder)
+                HStack {
+                    TextField("Important day (optional)", text: Binding {
+                        content.importantDay ?? ""
+                    } set: { value in
+                        content.importantDay = value.isEmpty ? nil : value
+                    })
+                    .textFieldStyle(.roundedBorder)
+                    Menu("Suggested categories", systemImage: "calendar.badge.plus") {
+                        ForEach(["Birthday", "Relationship", "Work", "Travel", "Anniversary", "Graduation", "Personal milestone"], id: \.self) { name in
+                            Button(name) { content.importantDay = name }
+                        }
+                    }
+                    .labelStyle(.iconOnly)
+                }
                 Toggle("Favourite", isOn: $content.isFavorite)
                 Toggle("Pin entry", isOn: $content.isPinned)
             }
@@ -390,23 +712,7 @@ struct EntryComposer: View {
     }
 
     private func activeDefinitions(for kind: TrackingKind) -> [TrackingDefinition] {
-        definitions.filter { $0.kind == kind && !$0.isArchived }
-    }
-
-    private func toggleEmotion(_ definition: TrackingDefinition) {
-        if let index = content.emotions.firstIndex(where: { $0.id == definition.id }) {
-            content.emotions.remove(at: index)
-        } else {
-            content.emotions.append(definition.emotionObservation())
-        }
-    }
-
-    private func toggleActivity(_ definition: TrackingDefinition) {
-        if let index = content.activities.firstIndex(where: { $0.id == definition.id }) {
-            content.activities.remove(at: index)
-        } else {
-            content.activities.append(definition.activityObservation())
-        }
+        definitions.filter { $0.kind == kind && !$0.isArchived && !privacy.hides($0, unlocked: privateAccess.isUnlocked) }
     }
 
     private func setIntensity(_ intensity: Int?, for id: UUID) {
@@ -443,10 +749,10 @@ struct EntryComposer: View {
         guard let draft = pendingDraft else { return }
         pendingDraft = nil
         content = draft
-        intent = .forContent(draft)
+        scrollRequest = "mood"
         tagsText = draft.tags.joined(separator: ", ")
-        showsWriting = !draft.note.isEmpty || !draft.title.isEmpty
-        showsObservations = !draft.emotions.isEmpty || !draft.activities.isEmpty || !draft.measurements.isEmpty
+        showsWriting = !draft.note.isEmpty || !draft.title.isEmpty || draft.attachments?.isEmpty == false
+        showsMeasurements = !draft.measurements.isEmpty
         canWriteDraft = true
     }
 
@@ -482,10 +788,10 @@ struct EntryComposer: View {
         do {
             var updated = content
             updated.tags = Self.tags(in: tagsText)
-            _ = try FeltStore.saveEntry(updated, editing: request.existingEntry, in: context)
+            _ = try FeltStore.saveEntry(updated, editing: request.existingEntry, in: context, privacy: privacy)
             committed = true
         } catch {
-            problem = (error as? FeltStoreError)?.errorDescription ?? "Felt couldn’t save your entry. Your changes are still here."
+            problem = (error as? LocalizedError)?.errorDescription ?? "Felt couldn’t save your entry. Your changes are still here."
             return
         }
         do {
