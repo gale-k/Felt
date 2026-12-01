@@ -147,6 +147,19 @@ final class FeltUITests: XCTestCase {
     }
 
     @MainActor
+    func testCloudSyncSettingsKeepLocalOnlyBuildUsable() {
+        let app = launchWithEmptyJournal()
+        activate(element("navigation.settings", in: app))
+        let settings = element("settings.cloudSync", in: app)
+        reveal(settings, in: app)
+        activate(settings)
+        let toggle = element("cloudSync.enabled", in: app)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        // In-memory UI fixtures must never connect to a real Apple Account.
+        XCTAssertFalse(toggle.isEnabled)
+    }
+
+    @MainActor
     func testICloudBackupOpensTheSystemSavePicker() {
         let app = launchWithEmptyJournal()
         activate(element("navigation.settings", in: app))

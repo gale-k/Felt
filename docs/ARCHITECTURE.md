@@ -23,8 +23,10 @@ The v4 schema adds group privacy preferences. Optional privacy flags within jour
 
 The v5 schema adds optional logging exclusions keyed by group and activity IDs. They let the suggested group editor hide an individual placement while retaining its definition, membership, history and privacy classification. Existing libraries start with their current placements enabled.
 
-## Storage
+## Storage and iCloud Sync
 
-Felt opens its versioned local SwiftData store. A store-open failure is visible and leaves the existing store intact.
+Felt always opens its existing local SwiftData store. iCloud Sync exchanges logical records with a private CloudKit zone, using app-owned IDs and the values used for portable backups. A local checkpoint records the Apple Account, last settled digests and CloudKit change cursor. It lives separately from the journal. A store-open failure is visible and leaves the existing store intact.
+
+Before enabling sync for a release, verify the CloudKit schema, independent device edits, retries, offline edits, attachment transfers and account changes with two entitled installations. HealthKit readings stay outside the journal, backups and sync. [Setup and conflict rules](ICLOUD_SYNC.md)
 
 The planned later schema areas include advanced goal history and milestones, reusable important days, reminders and backup metadata. Each will be introduced with the feature that can exercise its read and write paths.

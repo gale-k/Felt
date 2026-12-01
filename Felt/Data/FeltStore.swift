@@ -492,11 +492,19 @@ enum FeltStore {
     static func commit<T>(in context: ModelContext, _ changes: () throws -> T) throws -> T {
         do {
             let result = try changes()
-            if context.hasChanges { try context.save() }
+            if context.hasChanges {
+                try context.save()
+                // Sync observes only committed transactions, including changes made offline.
+                NotificationCenter.default.post(name: .feltStoreCommitted, object: context)
+            }
             return result
         } catch {
             context.rollback()
             throw error
         }
     }
+}
+
+extension Notification.Name {
+    static let feltStoreCommitted = Notification.Name("FeltStoreCommitted")
 }

@@ -12,6 +12,8 @@ The app begins with a starter tracking library and an empty journal. Use **Add G
 
 Use **Settings → iCloud Backup** to save a restorable copy of your journal to iCloud Drive. Backups include attachments and habit history, with optional password encryption. [Backup and restore guide](docs/BACKUP.md)
 
+A CloudKit-capable build also offers **Settings → iCloud Sync** for automatic journal and library updates across devices using the same Apple Account. [iCloud Sync guide](docs/ICLOUD_SYNC.md)
+
 For iPhone installation, use Xcode automatic development signing for `com.galek.felt` with a team and development profile that include the phone. See the local [verification procedures](docs/TESTING.md).
 
 ## Project notes

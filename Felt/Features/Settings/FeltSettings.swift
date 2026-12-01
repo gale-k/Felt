@@ -81,6 +81,12 @@ struct FeltSettings: View {
                 }
                 Section("Data") {
                     NavigationLink {
+                        FeltCloudSettings()
+                    } label: {
+                        Label("iCloud Sync", systemImage: "icloud.and.arrow.up")
+                    }
+                    .accessibilityIdentifier("settings.cloudSync")
+                    NavigationLink {
                         FeltBackupSettings()
                     } label: {
                         Label("iCloud Backup", systemImage: "icloud")

@@ -35,6 +35,14 @@ final class Habit {
         isArchived = archived
         modifiedAt = .now
     }
+
+    /// Remote edits preserve the creation date and the original edit time.
+    func applySynced(name: String, symbol: String, archived: Bool, modifiedAt: Date) {
+        self.name = name
+        self.symbol = symbol
+        isArchived = archived
+        self.modifiedAt = modifiedAt
+    }
 }
 
 @Model

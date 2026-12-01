@@ -8,6 +8,8 @@ On another device or after reinstalling, open **Settings → iCloud Backup → C
 
 Backups are manual snapshots. The system handles uploading the saved file to iCloud Drive. Keep dated copies if you want more than one point in time. Use **iCloud Drive** on both devices with the same Apple Account to restore a cloud copy.
 
+Use [iCloud Sync](ICLOUD_SYNC.md) for automatic updates between devices. Sync carries deletions between devices, so keep a dated backup when you want a separate recovery copy.
+
 ## Format
 
 A versioned Felt JSON envelope contains a versioned snapshot. The optional password format uses PBKDF2-HMAC-SHA256 with 600,000 iterations and a 16-byte random salt, plus AES-256-GCM with a per-file nonce. The encrypted payload includes the whole snapshot, including the preview fields. The app uses a coordinated read for files selected from iCloud Drive. [Apple CryptoKit](https://developer.apple.com/documentation/cryptokit/aes/gcm) · [Apple document picker access](https://developer.apple.com/documentation/uikit/providing-access-to-directories)
