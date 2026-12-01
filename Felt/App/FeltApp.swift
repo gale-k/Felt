@@ -66,8 +66,8 @@ private struct PreparedFelt: View {
                             catch { return }
                         }
                     }
-                    .onReceive(NotificationCenter.default.publisher(for: .feltStoreCommitted, object: context)) { _ in
-                        cloud.didCommit(in: context)
+                    .onReceive(NotificationCenter.default.publisher(for: .feltStoreCommitted, object: context)) { commit in
+                        cloud.didCommit(in: context, changedEntryNames: commit.feltChangedEntryNames)
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
                         cloud.accountChanged(in: context)

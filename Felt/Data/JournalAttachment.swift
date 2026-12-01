@@ -12,6 +12,13 @@ struct JournalAttachment: Codable, Equatable, Identifiable {
 
     static let byteLimit = 24 * 1024 * 1024
 
+    // File, voice and asynchronous photo imports share the same draft limit.
+    func appended(to items: [Self]?) throws -> [Self] {
+        let existing = items ?? []
+        guard existing.reduce(0, { $0 + $1.data.count }) + data.count <= Self.byteLimit else { throw Failure.tooLarge }
+        return existing + [self]
+    }
+
     enum Failure: LocalizedError {
         case tooLarge, invalidImage
         var errorDescription: String? {

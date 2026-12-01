@@ -120,11 +120,25 @@ struct SensitiveJournalPolicy {
     }
 
     @MainActor
-    func sealExistingEntries(in context: ModelContext) throws {
+    func sealExistingEntries(in context: ModelContext, including previous: Self? = nil) throws {
         for entry in try context.fetch(FetchDescriptor<JournalEntry>()) where entry.historyIsReadable {
             let content = entry.content
-            if content.isPrivate != true && containsSensitiveContent(content) { try entry.sealAsPrivate() }
+            if content.isPrivate != true && (containsSensitiveContent(content) || previous?.containsSensitiveContent(content) == true) {
+                try entry.sealAsPrivate()
+            }
         }
+    }
+
+    /// Use both policies in the library transaction. Moving an existing item
+    /// can make its old history sensitive or remove the only reason it was hidden.
+    @MainActor
+    static func preserveHistory(in context: ModelContext, while changingLibrary: () throws -> Void) throws {
+        let previous = try load(in: context)
+        try changingLibrary()
+        let updated = try load(in: context)
+        guard previous.sensitiveNames != updated.sensitiveNames || previous.sensitiveActivities != updated.sensitiveActivities
+                || previous.sensitiveMeasurements != updated.sensitiveMeasurements else { return }
+        try updated.sealExistingEntries(in: context, including: previous)
     }
 }
 
@@ -132,6 +146,11 @@ extension FeltStore {
     static func updateGroupPrivacy(_ groupID: UUID, sensitive: Bool, concealed: Bool, in context: ModelContext) throws {
         let query = FetchDescriptor<SensitiveGroupPreference>(predicate: #Predicate { $0.groupID == groupID })
         try commit(in: context) {
+            if !sensitive {
+                // Protect entries from builds that hid the history without sealing it.
+                let previous = try SensitiveJournalPolicy.load(in: context)
+                if previous.isSensitive(groupID: groupID) { try previous.sealExistingEntries(in: context) }
+            }
             let existing = try context.fetch(query)
             if existing.isEmpty {
                 context.insert(SensitiveGroupPreference(groupID: groupID, isSensitive: sensitive, concealsLogging: concealed))

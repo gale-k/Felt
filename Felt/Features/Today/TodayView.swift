@@ -14,18 +14,32 @@ struct TodayView: View {
     @Query(sort: \TrackingDefinition.sortOrder) private var definitions: [TrackingDefinition]
     @Query private var habits: [Habit]
     @Query private var completions: [HabitCompletion]
+    @Query private var habitLogLinks: [HabitLogLink]
+    @Query private var habitUntickRules: [HabitLogUntick]
+    @Query private var habitContinuations: [HabitLogContinuation]
     @AppStorage("felt.today.summary") private var showSummary = true
     @AppStorage("felt.today.journal") private var showJournal = true
     @AppStorage("felt.today.habits") private var showHabits = true
     @AppStorage("felt.today.order") private var order = "summary,journal,habits"
 
+    private struct Row: Identifiable {
+        let entry: JournalEntry
+        let preview: EntryPreview
+        var id: UUID { preview.content.entryID }
+        var content: EntryContent { preview.content }
+    }
+
     var body: some View {
         TimelineView(.everyMinute) { timeline in
             let now = timeline.date
-            let visible = visibleEntries
-            let todaysEntries = visible.filter { calendar.isDate($0.occurredAt, inSameDayAs: now) }
+            let rows = entries.map { Row(entry: $0, preview: $0.preview) }
+            // Recent entries, streak and memories share the same decoded rows.
+            let visible = rows.filter {
+                privacy.allows($0.content, on: .journal, unlocked: privateAccess.isUnlocked, readable: $0.preview.isReadable)
+            }
+            let todaysEntries = visible.filter { calendar.isDate($0.content.occurredAt, inSameDayAs: now) }
             let today = todaysEntries.map(\.content)
-            let latest = todaysEntries.first { $0.mood != nil }
+            let latest = todaysEntries.first { $0.content.mood != nil }
             FeltPage(spacing: 20) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(now, format: .dateTime.weekday(.wide).day().month(.wide))
@@ -38,14 +52,14 @@ struct TodayView: View {
                 checkIn(latest: latest)
                 quickActions
                 todaysJournal(todaysEntries.filter { $0.id != latest?.id })
-                memories(on: now)
+                memories(in: rows, on: now)
 
                 ForEach(FeltSettings.dashboardOrder(order)) { card in
                     switch card {
                     case .summary:
-                        if showSummary { summary(today, now: now) }
+                        if showSummary { summary(today, dates: visible.map(\.content.occurredAt), now: now) }
                     case .journal:
-                        if showJournal { recentJournal }
+                        if showJournal { recentJournal(visible) }
                     case .habits:
                         if showHabits { habitsPreview(now: now) }
                     }
@@ -54,17 +68,13 @@ struct TodayView: View {
         }
     }
 
-    private var visibleEntries: [JournalEntry] {
-        entries.filter { privacy.allows($0.content, on: .journal, unlocked: privateAccess.isUnlocked, readable: $0.historyIsReadable) }
-    }
-
     @ViewBuilder
-    private func memories(on date: Date) -> some View {
+    private func memories(in entries: [Row], on date: Date) -> some View {
         let day = calendar.dateComponents([.month, .day, .year], from: date)
         let matching = entries.filter { entry in
-            let previous = calendar.dateComponents([.month, .day, .year], from: entry.occurredAt)
+            let previous = calendar.dateComponents([.month, .day, .year], from: entry.content.occurredAt)
             return previous.year != day.year && previous.month == day.month && previous.day == day.day
-                && entry.occurredAt < date && privacy.allows(entry.content, on: .memory, readable: entry.historyIsReadable)
+                && entry.content.occurredAt < date && privacy.allows(entry.content, on: .memory, readable: entry.preview.isReadable)
         }
         if !matching.isEmpty {
             FeltCard {
@@ -77,7 +87,7 @@ struct TodayView: View {
         }
     }
 
-    private func checkIn(latest: JournalEntry?) -> some View {
+    private func checkIn(latest: Row?) -> some View {
         FeltCard(background: FeltTheme.identityWash, padding: 19) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("How are you feeling?")
@@ -116,7 +126,7 @@ struct TodayView: View {
                 }
             }
 
-            if let latest, let mood = latest.mood {
+            if let latest, let mood = latest.content.mood {
                 Divider().overlay(FeltTheme.rule)
                 HStack(spacing: 9) {
                     HStack(spacing: 6) {
@@ -138,7 +148,7 @@ struct TodayView: View {
 
     // Keep multiple entries per day. Each edit opens the existing record by ID.
     @ViewBuilder
-    private func todaysJournal(_ entries: [JournalEntry]) -> some View {
+    private func todaysJournal(_ entries: [Row]) -> some View {
         if !entries.isEmpty {
             FeltCard {
                 FeltSectionTitle(title: "Today's entries")
@@ -155,9 +165,9 @@ struct TodayView: View {
         }
     }
 
-    private func editButton(for entry: JournalEntry, latest: Bool = false) -> some View {
+    private func editButton(for entry: Row, latest: Bool = false) -> some View {
         Button {
-            openComposer(.edit(entry: entry))
+            openComposer(.edit(entry: entry.entry))
         } label: {
             Label("Edit", systemImage: "pencil")
                 .font(.subheadline.weight(.semibold))
@@ -166,7 +176,7 @@ struct TodayView: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(FeltTheme.identity)
-        .disabled(!entry.historyIsReadable)
+        .disabled(!entry.preview.isReadable)
         .accessibilityLabel(latest ? "Edit latest check-in" : "Edit \(entry.content.displayTitle)")
         .accessibilityIdentifier(latest ? "today.edit.checkIn" : "today.edit.entry")
     }
@@ -233,8 +243,8 @@ struct TodayView: View {
         .accessibilityLabel(title)
     }
 
-    private func summary(_ today: [EntryContent], now: Date) -> some View {
-        let streak = JournalAnalytics.streak(visibleEntries.map(\.occurredAt), asOf: now, calendar: calendar)
+    private func summary(_ today: [EntryContent], dates: [Date], now: Date) -> some View {
+        let streak = JournalAnalytics.streak(dates, asOf: now, calendar: calendar)
         return FeltCard {
             HStack {
                 Label("Today at a glance", systemImage: "sun.max")
@@ -276,9 +286,8 @@ struct TodayView: View {
         }
     }
 
-    private var recentJournal: some View {
-        let entries = visibleEntries
-        return FeltCard {
+    private func recentJournal(_ entries: [Row]) -> some View {
+        FeltCard {
             HStack {
                 Label("Recent journal entries", systemImage: "book")
                     .font(.headline)
@@ -303,10 +312,14 @@ struct TodayView: View {
 
     private func habitsPreview(now: Date) -> some View {
         let scheduled = habits.filter { $0.isScheduled(on: now, calendar: calendar) }
-        let complete = scheduled.filter { $0.isComplete(on: now, completions: completions, calendar: calendar) }.count
+        // The dashboard only needs today's results, using the same rules as Grow.
+        let index = HabitProgressIndex(completions: completions, links: habitLogLinks,
+                                       untickIDs: Set(habitUntickRules.map(\.habitID)), continuations: habitContinuations, entries: entries,
+                                       privacy: privacy, asOf: now, calendar: calendar, includesHistory: false)
+        let complete = scheduled.filter { index.progress(for: $0).isCompleteToday }.count
         return FeltCard {
             HStack {
-                Label("Daily habits", systemImage: "leaf")
+                Label("Daily goals", systemImage: "leaf")
                     .font(.headline)
                     .foregroundStyle(FeltTheme.ink)
                 Spacer()
@@ -315,6 +328,7 @@ struct TodayView: View {
             Text(scheduled.isEmpty ? "Make room for something you want to do often." : "\(complete) of \(scheduled.count) completed")
                 .font(.subheadline)
                 .foregroundStyle(FeltTheme.mutedInk)
+                .accessibilityIdentifier("today.goalProgress")
         }
     }
 

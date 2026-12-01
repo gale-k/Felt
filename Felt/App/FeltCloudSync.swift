@@ -29,11 +29,28 @@ final class FeltCloudSync {
     @ObservationIgnored private var needsRetry = false
     @ObservationIgnored private var applyingCloud = false
     @ObservationIgnored private var localVersions: [String: LocalVersion]?
+    @ObservationIgnored private var dirtyEntries: Set<String> = []
     @ObservationIgnored private var starterDigests: [String: String]?
 
-    private struct LocalVersion {
+    struct LocalVersion {
         let digest: String
         let editedAt: Date?
+        let bytes: Int
+        let legacyDigest: String?
+
+        init(_ snapshot: FeltCloudRecord.Snapshot) {
+            digest = snapshot.digest
+            editedAt = snapshot.record.editedAt
+            bytes = snapshot.bytes.count
+            legacyDigest = snapshot.legacyDigest
+        }
+    }
+
+    private struct PlannedWrite {
+        let name: String
+        let original: String?
+        let local: LocalVersion?
+        let originalChangeTag: String?
     }
 
     struct Checkpoint: Codable {
@@ -41,6 +58,16 @@ final class FeltCloudSync {
         var common: [String: String] = [:]
         var token: Data?
         var lastSync: Date?
+
+        /// Keep the previous cursor and common version for a skipped change so
+        /// replay can compare the latest local and server versions again.
+        mutating func finishPass(downloads: [String: String], skipped: Set<String>, nextToken: Data, at date: Date) -> Bool {
+            for (name, digest) in downloads where !skipped.contains(name) { common[name] = digest }
+            guard skipped.isEmpty else { return false }
+            token = nextToken
+            lastSync = date
+            return true
+        }
     }
 
     func setEnabled(_ enabled: Bool, in context: ModelContext) {
@@ -53,13 +80,40 @@ final class FeltCloudSync {
             work?.cancel()
             needsRetry = false
             localVersions = nil
+            dirtyEntries.removeAll()
             status = "Sync is off"
         }
     }
 
-    func didCommit(in context: ModelContext) {
-        localVersions = nil
+    func didCommit(in context: ModelContext, changedEntryNames: Set<String>?) {
+        invalidateVersions(for: changedEntryNames)
         if !applyingCloud { request(in: context, delay: .seconds(1)) }
+    }
+
+    private func invalidateVersions(for entryNames: Set<String>?) {
+        if let entryNames {
+            dirtyEntries.formUnion(entryNames)
+        } else {
+            localVersions = nil
+            dirtyEntries.removeAll()
+        }
+    }
+
+    func refreshVersions(in context: ModelContext) throws -> [String: LocalVersion] {
+        if let localVersions, dirtyEntries.isEmpty { return localVersions }
+        let needsFullRefresh = localVersions == nil
+        var versions = try localVersions ?? FeltCloudRecord.snapshots(FeltStore.makeBackup(in: context, includesEntries: false))
+            .mapValues(LocalVersion.init)
+        let entries = try FeltStore.cloudEntryGroups(in: context)
+        let privacy = try SensitiveJournalPolicy.load(in: context)
+        // Initial discovery serializes one row at a time. Subsequent journal
+        // commits replace or remove only those versions they actually changed.
+        for name in needsFullRefresh ? Set(entries.keys) : dirtyEntries {
+            versions[name] = try FeltStore.cloudEntrySnapshot(entries[name, default: []], privacy: privacy).map(LocalVersion.init)
+        }
+        localVersions = versions
+        dirtyEntries.removeAll()
+        return versions
     }
 
     func accountChanged(in context: ModelContext) {
@@ -86,8 +140,8 @@ final class FeltCloudSync {
             }
             do {
                 try await Task.sleep(for: delay)
-                try await synchronize(in: context)
-                status = "iCloud sync is up to date"
+                let completed = try await synchronize(in: context)
+                status = completed ? "iCloud sync is up to date" : "Waiting to finish syncing"
             } catch is CancellationError {
                 status = enabled ? "Waiting to sync" : "Sync is off"
             } catch {
@@ -96,7 +150,7 @@ final class FeltCloudSync {
         }
     }
 
-    private func synchronize(in context: ModelContext) async throws {
+    private func synchronize(in context: ModelContext) async throws -> Bool {
         let transport = FeltCloudTransport()
         let account = try await transport.account()
         let location = try checkpointURL()
@@ -114,28 +168,26 @@ final class FeltCloudSync {
         let token = try checkpoint.token.flatMap {
             try NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: $0)
         }
-        let changes = try await transport.changes(since: token, account: account)
+        // The incremental feed can omit a tombstone already in the checkpoint.
+        // Pull its current metadata before an explicit recovery can replace it.
+        let pendingRestores = try context.fetch(FetchDescriptor<FeltCloudRestoreIntent>())
+        let needsDeletionTags = pendingRestores.contains { checkpoint.common[$0.recordName] == FeltCloudChange.deleted }
+        let changes = try await transport.changes(since: needsDeletionTags ? nil : token, account: account)
         if starterDigests == nil {
             let starter = try FeltStore.makeContainer(inMemory: true)
             try FeltStore.seedDefinitions(in: starter.mainContext)
             starterDigests = try FeltCloudRecord.snapshots(FeltStore.makeBackup(in: starter.mainContext)).mapValues(\.digest)
         }
 
-        var payloads: [String: FeltCloudRecord.Snapshot]?
-        let local: [String: LocalVersion]
-        if let current = localVersions {
-            local = current
-        } else {
-            let snapshot = try FeltCloudRecord.snapshots(FeltStore.makeBackup(in: context))
-            payloads = snapshot
-            // Keep only the record versions between passes. Attachments and
-            // private text stay out of the idle sync cache.
-            local = snapshot.mapValues { LocalVersion(digest: $0.digest, editedAt: $0.record.editedAt) }
-            localVersions = local
-        }
+        let local = try refreshVersions(in: context)
         let names = Set(local.keys).union(checkpoint.common.keys).union(changes.records.keys)
-        var writes: [FeltCloudTransport.Write] = []
+        var writes: [PlannedWrite] = []
         var downloads: [FeltCloudTransport.Remote] = []
+        var downloadDigests: [String: String] = [:]
+        let restoreIntents = Dictionary(try context.fetch(FetchDescriptor<FeltCloudRestoreIntent>()).map { ($0.recordName, $0) },
+                                        uniquingKeysWith: { first, _ in first })
+        let restoreIDs = restoreIntents.mapValues(\.persistentModelID)
+        var restoreAttempts: [(FeltCloudRestoreIntent, deletionTag: String?)] = []
 
         for name in names.sorted() {
             try Task.checkCancellation()
@@ -144,24 +196,40 @@ final class FeltCloudSync {
             let common = checkpoint.common[name]
             let missing = changes.reset || changes.removed.contains(name)
             let there = changed?.digest ?? (missing ? nil : common)
-            switch FeltCloudChange.direction(local: here?.digest, localDate: here?.editedAt,
-                                             remote: there, remoteDate: changed?.date,
-                                             common: common, starter: starterDigests?[name]) {
+            var direction = FeltCloudChange.direction(local: here?.digest, localDate: here?.editedAt,
+                                                      remote: there, remoteDate: changed?.date,
+                                                      common: common, starter: starterDigests?[name],
+                                                      legacyLocalDigest: here?.legacyDigest)
+            var restoreTag: String?
+            if let intent = restoreIntents[name], here != nil {
+                if there == FeltCloudChange.deleted {
+                    guard let tag = changed?.record.recordChangeTag else {
+                        // A restore committed while the incremental fetch was in flight.
+                        needsRetry = true
+                        throw FeltCloudIssue.conflictingRecord
+                    }
+                    restoreTag = tag
+                    direction = intent.direction(againstDeletionTag: tag)
+                }
+                restoreAttempts.append((intent, restoreTag))
+            }
+            switch direction {
             case .settled:
                 checkpoint.common[name] = there
             case .upload:
-                if here != nil && payloads == nil {
-                    payloads = try FeltCloudRecord.snapshots(FeltStore.makeBackup(in: context))
-                }
-                let payload = payloads?[name]
-                guard payload?.digest == here?.digest else { throw FeltCloudIssue.conflictingRecord }
-                let write = FeltCloudTransport.Write(name: name, original: there, snapshot: payload)
-                writes.append(write)
-                checkpoint.common[name] = write.digest
+                writes.append(.init(name: name, original: there, local: here, originalChangeTag: restoreTag))
             case .download:
                 guard let changed else { throw FeltCloudIssue.invalidRecord }
                 downloads.append(changed)
-                checkpoint.common[name] = there
+                downloadDigests[name] = changed.digest
+            }
+        }
+
+        // Persist the attempted version before an upload so an interrupted
+        // recovery cannot overwrite a subsequent, distinct cloud deletion.
+        if !restoreAttempts.isEmpty {
+            try FeltStore.commit(in: context, notifiesObservers: false) {
+                for (intent, tag) in restoreAttempts { intent.beginReconciliation(deletionTag: tag) }
             }
         }
 
@@ -173,17 +241,66 @@ final class FeltCloudSync {
         // Validate identity again after potentially long asset fetches and
         // uploads. A new Apple Account must never receive the old journal.
         try await transport.requireAccount(account)
-        try await transport.upload(writes, account: account)
+        for batch in FeltCloudTransport.batches(writes, bytes: { $0.local?.bytes ?? 0 }) {
+            let payloads = try prepareWrites(batch, in: context)
+            try await transport.upload(payloads, account: account)
+            // Keep completed upload progress while retaining the old pull
+            // cursor, including if a later batch hits a conflict or interruption.
+            for write in payloads { checkpoint.common[write.name] = write.digest }
+            try writeCheckpoint(checkpoint, at: location)
+        }
         try await transport.requireAccount(account)
         applyingCloud = true
         defer { applyingCloud = false }
-        try FeltStore.applyCloudChanges(imports, in: context)
-        if !imports.isEmpty { localVersions = nil }
+        let skipped = try FeltStore.applyCloudChanges(imports, in: context)
+        if !imports.isEmpty {
+            let names = Set(imports.map(\.name))
+            invalidateVersions(for: names.allSatisfy(FeltCloudRecord.isEntryName) ? names : nil)
+        }
+        let importedLegacyHabit = imports.contains { change in
+            guard let record = change.record, case .habit = record else { return false }
+            return record.wireVersion == 1
+        }
+        // Re-publish imported legacy habits in the format older writers cannot overwrite.
+        if !skipped.isEmpty || importedLegacyHabit { needsRetry = true }
 
-        checkpoint.token = try NSKeyedArchiver.archivedData(withRootObject: changes.token, requiringSecureCoding: true)
-        checkpoint.lastSync = .now
+        let nextToken = try NSKeyedArchiver.archivedData(withRootObject: changes.token, requiringSecureCoding: true)
+        let completed = checkpoint.finishPass(downloads: downloadDigests, skipped: skipped, nextToken: nextToken, at: .now)
         try writeCheckpoint(checkpoint, at: location)
+        if !restoreIDs.isEmpty {
+            // A new restore may have replaced a marker while the server was
+            // doing work. Retire only the same record after its checkpoint is saved.
+            try FeltStore.commit(in: context, notifiesObservers: false) {
+                for intent in try context.fetch(FetchDescriptor<FeltCloudRestoreIntent>())
+                where restoreIDs[intent.recordName] == intent.persistentModelID && !skipped.contains(intent.recordName) {
+                    context.delete(intent)
+                }
+            }
+        }
         lastSync = checkpoint.lastSync
+        return completed
+    }
+
+    private func prepareWrites(_ batch: ArraySlice<PlannedWrite>, in context: ModelContext) throws -> [FeltCloudTransport.Write] {
+        let needsEntries = batch.contains { FeltCloudRecord.isEntryName($0.name) }
+        let needsLibrary = batch.contains { !FeltCloudRecord.isEntryName($0.name) }
+        let entries = needsEntries ? try FeltStore.cloudEntryGroups(in: context) : [:]
+        let privacy = needsEntries ? try SensitiveJournalPolicy.load(in: context) : SensitiveJournalPolicy()
+        let library = needsLibrary ? try FeltCloudRecord.snapshots(FeltStore.makeBackup(in: context, includesEntries: false)) : [:]
+        // Materialize only one bounded batch and recheck the local version
+        // after any awaited work before sending its payload or deletion.
+        return try batch.map { write in
+            let snapshot = if FeltCloudRecord.isEntryName(write.name) {
+                try FeltStore.cloudEntrySnapshot(entries[write.name, default: []], privacy: privacy)
+            } else {
+                library[write.name]
+            }
+            guard snapshot?.digest == write.local?.digest else {
+                needsRetry = true
+                throw FeltCloudIssue.conflictingRecord
+            }
+            return .init(name: write.name, original: write.original, snapshot: snapshot, originalChangeTag: write.originalChangeTag)
+        }
     }
 
     private func checkpointURL() throws -> URL {

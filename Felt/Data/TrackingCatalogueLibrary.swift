@@ -56,6 +56,14 @@ struct TrackingCatalogueLibrary {
         return item.group == group.name || placements[group.id, default: []].contains(item.id)
     }
 
+    // The public preset remains discoverable, while the person's choices
+    // use the same lock on the catalogue row and the detail screen.
+    func canShowSelections(in preset: StarterTrackingCatalogue.Group, privacy: SensitiveJournalPolicy, unlocked: Bool) -> Bool {
+        if unlocked { return true }
+        if let group = group(for: preset) { return !privacy.isSensitive(groupID: group.id) }
+        return preset.sensitiveByDefault != true
+    }
+
     // Cache freshly inserted records inside the transaction; another group
     // in the same import can then link to them without another database read.
     fileprivate mutating func include(_ definition: TrackingDefinition) {
@@ -102,7 +110,11 @@ extension FeltStore {
         guard !items.isEmpty || !disabled.isEmpty else { return }
         var installer = try TrackingCatalogueInstaller(context: context)
         try commit(in: context) {
-            if !items.isEmpty { installer.enable(preset, items: items, restoring: true) }
+            if !items.isEmpty {
+                try SensitiveJournalPolicy.preserveHistory(in: context) {
+                    installer.enable(preset, items: items, restoring: true)
+                }
+            }
             guard let group = installer.library.group(for: preset) else { return }
             let groupID = group.id
             let exclusions = try context.fetch(FetchDescriptor<ActivityGroupExclusion>(predicate: #Predicate { $0.groupID == groupID }))
@@ -113,9 +125,6 @@ extension FeltStore {
                 guard let definition = installer.library.definition(for: item), !enabled.contains(definition.id),
                       excluded.insert(definition.id).inserted else { continue }
                 context.insert(ActivityGroupExclusion(definitionID: definition.id, groupID: groupID))
-            }
-            if !items.isEmpty && preset.sensitiveByDefault == true {
-                try SensitiveJournalPolicy.load(in: context).sealExistingEntries(in: context)
             }
         }
     }

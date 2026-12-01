@@ -74,6 +74,12 @@ struct EntryContent: Codable, Equatable {
     }
 }
 
+/// The journal lists need attachment names and counts, with no media payloads.
+struct EntryPreview {
+    let content: EntryContent
+    let isReadable: Bool
+}
+
 @Model
 final class JournalEntry {
     private(set) var id: UUID = UUID()
@@ -98,9 +104,22 @@ final class JournalEntry {
     var measurements: [MeasurementObservation] { history?.measurements ?? [] }
     var historyIsReadable: Bool { historyData == nil || history != nil }
 
-    var content: EntryContent {
+    var content: EntryContent { content(using: history) }
+
+    // Backup and sync need the real media and can validate it in the same decode.
+    var fullSnapshot: (content: EntryContent, isReadable: Bool) {
         let snapshot = history
-        return EntryContent(
+        return (content(using: snapshot), historyData == nil || snapshot != nil)
+    }
+
+    var preview: EntryPreview {
+        let data = historyData
+        let snapshot = data.flatMap { Self.decodeHistory($0, includingMedia: false) }
+        return EntryPreview(content: content(using: snapshot), isReadable: data == nil || snapshot != nil)
+    }
+
+    private func content(using snapshot: EntryHistory?) -> EntryContent {
+        EntryContent(
             entryID: id, occurredAt: occurredAt, timeZoneIdentifier: timeZoneIdentifier,
             title: title, note: note, isFavorite: isFavorite,
             isPinned: isPinned, tags: snapshot?.tags ?? [], mood: snapshot?.mood,
@@ -151,9 +170,28 @@ final class JournalEntry {
     }
 
     private var history: EntryHistory? {
-        guard let historyData,
-              let decoded = try? JSONDecoder().decode(EntryHistory.self, from: historyData),
-              decoded.version == 1 else { return nil }
+        historyData.flatMap { Self.decodeHistory($0, includingMedia: true) }
+    }
+
+    private static func decodeHistory(_ data: Data, includingMedia: Bool) -> EntryHistory? {
+        let decoder = JSONDecoder()
+        if !includingMedia {
+            decoder.dataDecodingStrategy = .custom { decoder in
+                let container = try decoder.singleValueContainer()
+                let encoded = try container.decode(String.self)
+                // Keep unreadable histories filtered. Validate the encoding
+                // without allocating a decoded buffer for the attachment.
+                let count = encoded.utf8.count
+                let prefix = encoded.withCString { strspn($0, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/") }
+                let padding = count - prefix
+                guard count.isMultiple(of: 4), padding <= 2,
+                      encoded.utf8.suffix(padding).allSatisfy({ $0 == 61 }) else {
+                    throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid attachment encoding")
+                }
+                return Data()
+            }
+        }
+        guard let decoded = try? decoder.decode(EntryHistory.self, from: data), decoded.version == 1 else { return nil }
         return decoded
     }
 }

@@ -53,7 +53,7 @@ struct FeltBackupSettings: View {
             } header: {
                 Text("Restore")
             } footer: {
-                Text("Restore adds missing entries and habits. An untouched library also gets its tracking settings from the backup.")
+                Text("Restore adds missing entries and habits. An untouched library also gets its tracking settings from the backup. Recovered records can reappear on your other devices when iCloud Sync runs.")
             }
             if working { ProgressView() }
         }

@@ -41,6 +41,13 @@ enum FeltCloudRecord: Codable {
         }
     }
 
+    static let protectedHabitVersion = 2
+
+    var wireVersion: Int {
+        if case .habit(let habit) = self { return habit.cloudVersion ?? 1 }
+        return 1
+    }
+
     static func key(_ kind: String, _ fields: any CustomStringConvertible...) -> String {
         // Length-prefix values to distinguish, for example, two template
         // names and texts that contain the same separator.
@@ -59,16 +66,29 @@ enum FeltCloudRecord: Codable {
         Data(SHA256.hash(data: bytes)).base64EncodedString()
     }
 
+    static func isEntryName(_ name: String) -> Bool { name.hasPrefix("entry-") }
+
     struct Snapshot {
         let record: FeltCloudRecord
         let bytes: Data
         let digest: String
+        let legacyDigest: String?
 
         init(_ record: FeltCloudRecord) throws {
-            self.record = record
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
-            bytes = try encoder.encode(record)
+            // Legacy clients could re-encode a habit without its rule. A
+            // digest-covered marker makes even an intentional clear versioned.
+            if case .habit(var habit) = record {
+                habit.cloudVersion = nil
+                legacyDigest = FeltCloudRecord.digest(try encoder.encode(FeltCloudRecord.habit(habit)))
+                habit.cloudVersion = FeltCloudRecord.protectedHabitVersion
+                self.record = .habit(habit)
+            } else {
+                self.record = record
+                legacyDigest = nil
+            }
+            bytes = try encoder.encode(self.record)
             digest = FeltCloudRecord.digest(bytes)
         }
     }
@@ -90,16 +110,17 @@ enum FeltCloudRecord: Codable {
         var result: [String: Snapshot] = [:]
         for record in records {
             let snapshot = try Snapshot(record)
-            if let previous = result[record.name] {
-                // Older local data can already have equivalent habit days.
-                // Prefer the latest edit when duplicate logical IDs exist.
-                let candidate = (record.editedAt ?? .distantPast, snapshot.digest)
-                let current = (previous.record.editedAt ?? .distantPast, previous.digest)
-                if candidate <= current { continue }
-            }
+            if let previous = result[record.name], !snapshot.isNewer(than: previous) { continue }
             result[record.name] = snapshot
         }
         return result
+    }
+}
+
+extension FeltCloudRecord.Snapshot {
+    // Older local data may have more than one row for the same logical ID.
+    func isNewer(than other: Self) -> Bool {
+        (record.editedAt ?? .distantPast, digest) > (other.record.editedAt ?? .distantPast, other.digest)
     }
 }
 
@@ -111,11 +132,14 @@ struct FeltCloudChange {
     enum Direction: Equatable { case settled, upload, download }
 
     static func direction(local: String?, localDate: Date?, remote: String?, remoteDate: Date?,
-                          common: String?, starter: String?) -> Direction {
+                          common: String?, starter: String?, legacyLocalDigest: String? = nil) -> Direction {
         let local = local ?? deleted
         if local == remote || (local == deleted && remote == nil) { return .settled }
         guard let remote else { return .upload }
-        guard let common else {
+        // Treat the old and new encodings as the same ancestor when the
+        // local goal only changed format and the server sent a real edit.
+        let base: String? = if let common, remote != common, legacyLocalDigest == common { local } else { common }
+        guard let common = base else {
             if remote == starter && local != deleted { return .upload }
             if local != deleted, remote != deleted, let localDate, let remoteDate, localDate > remoteDate { return .upload }
             return .download
@@ -135,23 +159,63 @@ extension FeltStore {
         let record: FeltCloudRecord?
     }
 
+    // Fetch identities without dereferencing journal history. Only selected
+    // groups will open and encode their attachment-bearing snapshots.
+    static func cloudEntryGroups(in context: ModelContext) throws -> [String: [JournalEntry]] {
+        Dictionary(grouping: try context.fetch(FetchDescriptor<JournalEntry>())) { FeltCloudRecord.key("entry", $0.id) }
+    }
+
+    static func cloudEntrySnapshot(_ entries: [JournalEntry], privacy: SensitiveJournalPolicy) throws -> FeltCloudRecord.Snapshot? {
+        var newest: FeltCloudRecord.Snapshot?
+        for entry in entries {
+            let snapshot = try FeltCloudRecord.Snapshot(.entry(backupEntry(entry, privacy: privacy)))
+            if let previous = newest, !snapshot.isNewer(than: previous) { continue }
+            newest = snapshot
+        }
+        return newest
+    }
+
     /// Apply a batch together. The caller plans from a committed snapshot;
-    /// comparing it here protects a local edit made during the download.
-    static func applyCloudChanges(_ changes: [CloudChange], in context: ModelContext) throws {
-        guard !changes.isEmpty else { return }
-        let current = try FeltCloudRecord.snapshots(makeBackup(in: context))
+    /// report later local changes so sync can replay the skipped downloads.
+    @discardableResult
+    static func applyCloudChanges(_ changes: [CloudChange], in context: ModelContext) throws -> Set<String> {
+        guard !changes.isEmpty else { return [] }
+        let entryNames = Set(changes.map(\.name).filter(FeltCloudRecord.isEntryName))
+        let entriesOnly = changes.allSatisfy { FeltCloudRecord.isEntryName($0.name) }
+        let current = entriesOnly ? [:] : try FeltCloudRecord.snapshots(makeBackup(in: context, includesEntries: false))
+        let privacy = try SensitiveJournalPolicy.load(in: context)
+        let privacyKinds = ["definition-", "group-", "binding-", "membership-", "privacy-"]
+        let changesPrivacy = changes.contains { change in privacyKinds.contains { change.name.hasPrefix($0) } }
         let local = try cloudModels(in: context)
-        try commit(in: context) {
-            for change in changes where current[change.name]?.digest == change.before {
+        return try commit(in: context, changedEntryNames: entriesOnly ? entryNames : nil) {
+            // Older clients may have hidden existing history without sealing it.
+            // Keep that history protected before a download can remove its classification.
+            if changesPrivacy { try privacy.sealExistingEntries(in: context) }
+            var skipped: Set<String> = []
+            for change in changes {
                 let matches = local[change.name, default: []]
+                let digest = if entryNames.contains(change.name) {
+                    try cloudEntrySnapshot(matches.compactMap { $0 as? JournalEntry }, privacy: privacy)?.digest
+                } else {
+                    current[change.name]?.digest
+                }
+                guard digest == change.before else {
+                    skipped.insert(change.name)
+                    continue
+                }
                 if let row = change.record {
-                    try applyCloudRecord(row, to: matches.first, in: context)
+                    try applyCloudRecord(row, to: matches.first, privacy: changesPrivacy ? nil : privacy, in: context)
                     for duplicate in matches.dropFirst() { context.delete(duplicate) }
                 } else {
-                    for model in matches { context.delete(model) }
+                    for model in matches {
+                        if let habit = model as? Habit { try applyHabitLogRule(nil, to: habit.id, in: context) }
+                        context.delete(model)
+                    }
                 }
             }
-            try SensitiveJournalPolicy.load(in: context).sealExistingEntries(in: context)
+            // Only classification changes can make unrelated entries newly private.
+            if changesPrivacy { try SensitiveJournalPolicy.load(in: context).sealExistingEntries(in: context) }
+            return skipped
         }
     }
 
@@ -174,17 +238,20 @@ extension FeltStore {
         return index
     }
 
-    private static func applyCloudRecord(_ row: FeltCloudRecord, to existing: (any PersistentModel)?, in context: ModelContext) throws {
+    private static func applyCloudRecord(_ row: FeltCloudRecord, to existing: (any PersistentModel)?,
+                                         privacy: SensitiveJournalPolicy?, in context: ModelContext) throws {
         switch row {
         case .entry(let item):
             try validate(item.content)
+            var content = item.content
+            if privacy?.containsSensitiveContent(content) == true { content.isPrivate = true }
             if let entry = existing as? JournalEntry {
-                guard entry.historyIsReadable else { throw FeltStoreError.unreadableHistory }
-                var content = item.content
-                if entry.content.isPrivate == true { content.isPrivate = true }
+                let snapshot = entry.fullSnapshot
+                guard snapshot.isReadable else { throw FeltStoreError.unreadableHistory }
+                if snapshot.content.isPrivate == true { content.isPrivate = true }
                 try entry.applyRestored(content, createdAt: item.createdAt, modifiedAt: item.modifiedAt)
             } else {
-                context.insert(try JournalEntry(restoring: item.content, createdAt: item.createdAt, modifiedAt: item.modifiedAt))
+                context.insert(try JournalEntry(restoring: content, createdAt: item.createdAt, modifiedAt: item.modifiedAt))
             }
         case .habit(let item):
             if let habit = existing as? Habit {
@@ -192,6 +259,11 @@ extension FeltStore {
             } else {
                 context.insert(Habit(name: item.name, symbol: item.symbol, createdAt: item.createdAt, id: item.id,
                                      modifiedAt: item.modifiedAt, isArchived: item.isArchived))
+            }
+            // An absent rule in a legacy payload is ambiguous. A protected
+            // record can explicitly change a linked habit back to manual.
+            if item.cloudVersion == FeltCloudRecord.protectedHabitVersion || item.resolvedLogRule != nil {
+                try applyHabitLogRule(item.resolvedLogRule, to: item.id, continuations: item.continuations ?? [], in: context)
             }
         case .completion(let item):
             if let existing { context.delete(existing) }

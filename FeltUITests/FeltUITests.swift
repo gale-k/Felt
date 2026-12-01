@@ -1,6 +1,97 @@
 import XCTest
 
 final class FeltUITests: XCTestCase {
+    #if os(iOS)
+    @MainActor
+    func testAnActivityInTheLogAdvancesAGoalStreak() {
+        let app = launchWithEmptyJournal(arguments: ["-felt.today.habits", "YES"])
+        let walking = starterID(.activity, 301)
+        createGoal("Daily walk", linkedToWalking: walking, in: app)
+        XCTAssertEqual(element("grow.goal", in: app).value as? String, "Outstanding")
+
+        saveActivity(walking, in: app)
+        // Saving in Log should refresh both Grow and the dashboard without a manual check-off.
+        XCTAssertEqual(element("grow.goal", in: app).value as? String, "Completed from log")
+        XCTAssertTrue(element("grow.currentStreak", in: app).label.contains("1 day"))
+        XCTAssertTrue(element("grow.bestStreak", in: app).label.contains("1 day"))
+        attachScreen("Goal completed by a logged activity")
+
+        activate(element("navigation.today", in: app))
+        let dashboard = element("today.goalProgress", in: app)
+        reveal(dashboard, in: app)
+        XCTAssertEqual(dashboard.label, "1 of 1 completed")
+    }
+
+    @MainActor
+    func testLoggingAnActivityUnticksACheckedGoal() {
+        let app = launchWithEmptyJournal(arguments: ["-felt.today.habits", "YES"])
+        let walking = starterID(.activity, 301)
+        createGoal("Rest day", linkedToWalking: walking, untickIfLogged: true, in: app)
+        let goal = element("grow.goal", in: app)
+        XCTAssertEqual(goal.value as? String, "Outstanding")
+        activate(goal)
+        XCTAssertEqual(goal.value as? String, "Completed")
+
+        // The saved activity cancels the same day's check-off in both views.
+        saveActivity(walking, in: app)
+        XCTAssertEqual(goal.value as? String, "Incomplete from log")
+        XCTAssertTrue(element("grow.currentStreak", in: app).label.contains("0 days"))
+        attachScreen("Goal unticked by a logged activity")
+
+        activate(element("navigation.today", in: app))
+        let dashboard = element("today.goalProgress", in: app)
+        reveal(dashboard, in: app)
+        XCTAssertEqual(dashboard.label, "0 of 1 completed")
+    }
+
+    @MainActor
+    private func createGoal(_ name: String, linkedToWalking walking: String, untickIfLogged: Bool = false,
+                            in app: XCUIApplication) {
+        activate(element("navigation.grow", in: app))
+        activate(element("grow.newGoal", in: app))
+        let title = element("grow.goalName", in: app)
+        activate(title)
+        title.typeText(name)
+        activate(element("grow.goalSource", in: app))
+        activate(app.buttons["Selected log items"].firstMatch)
+        activate(element("grow.chooseLogItems", in: app))
+
+        let search = app.searchFields["Find a log item"].firstMatch
+        activate(search)
+        search.typeText("Walking")
+        activate(element("grow.logItem.\(walking)", in: app))
+        let finish = element("grow.finishLogItems", in: app)
+        if !finish.isHittable {
+            // On iOS 26 the active search replaces the navigation bar with a close button.
+            let close = app.buttons["close"].firstMatch
+            activate(close.exists ? close : app.buttons["Cancel"].firstMatch)
+        }
+        activate(finish)
+        if untickIfLogged {
+            let option = app.switches["grow.untickIfLogged"].firstMatch
+            reveal(option, in: app)
+            XCTAssertTrue(option.waitForExistence(timeout: 8))
+            // The accessibility frame includes the label. Tap the switch at the trailing edge.
+            option.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+            XCTAssertEqual(option.value as? String, "1")
+        }
+        let saveGoal = element("grow.saveGoal", in: app)
+        activate(saveGoal)
+        XCTAssertTrue(saveGoal.waitForNonExistence(timeout: 8))
+    }
+
+    @MainActor
+    private func saveActivity(_ id: String, in app: XCUIApplication) {
+        activate(element("navigation.log", in: app))
+        let activity = element("composer.activity.items.\(id)", in: app)
+        reveal(activity, in: app)
+        activate(activity)
+        let saveEntry = element("composer.save", in: app)
+        activate(saveEntry)
+        XCTAssertTrue(saveEntry.waitForNonExistence(timeout: 8))
+    }
+    #endif
+
     @MainActor
     func testQuickCheckInAppearsInTodayAndJournal() {
         let app = launchWithEmptyJournal()
@@ -320,6 +411,44 @@ final class FeltUITests: XCTestCase {
         XCTAssertTrue(fullMoon.isSelected)
         XCTAssertFalse(app.buttons["New moon"].firstMatch.exists)
         activate(element("composer.save", in: app))
+    }
+
+    @MainActor
+    func testLockedCatalogueRowDoesNotRevealPrivateEnabledCount() {
+        let app = launchWithEmptyJournal(arguments: ["--uitesting-unlock-private"])
+        activate(element("navigation.log", in: app))
+
+        func openCatalogueRow() -> XCUIElement {
+            let browse = element("composer.catalogue", in: app)
+            reveal(browse, in: app, maximumSwipes: 14)
+            activate(browse)
+            let search = app.searchFields.firstMatch
+            activate(search)
+            search.typeText("Sexual wellbeing")
+            let row = element("catalogue.group.sexual-wellbeing", in: app)
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            return row
+        }
+
+        let initial = openCatalogueRow()
+        let publicLabel = initial.label
+        XCTAssertTrue(publicLabel.contains("Sexual wellbeing"))
+        activate(initial)
+        activatePrivateAccess(in: app)
+        activate(app.buttons["Sex"].firstMatch)
+        activate(element("catalogue.add", in: app))
+
+        // Re-lock with the choice committed, then compare the accessible row.
+        #if os(iOS)
+        for _ in 0..<14 {
+            if app.buttons.matching(identifier: "privacy.access").allElementsBoundByIndex.contains(where: \.isHittable) { break }
+            app.swipeDown()
+        }
+        #endif
+        activatePrivateAccess(in: app)
+        let locked = openCatalogueRow()
+        XCTAssertEqual(locked.label, publicLabel)
+        XCTAssertFalse(locked.label.localizedCaseInsensitiveContains("enabled"))
     }
 
     @MainActor

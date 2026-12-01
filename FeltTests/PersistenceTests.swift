@@ -18,7 +18,7 @@ struct PersistenceTests {
         var edited = first.content
         edited.note = "Revised"
         edited.isPinned = true
-        let updated = try FeltStore.saveEntry(edited, editing: first, in: context)
+        let updated = try FeltStore.saveEntry(edited, replacing: first.content, in: context)
         #expect(updated.id == first.id)
         #expect(updated.occurredAt == past)
         #expect(updated.timeZoneIdentifier == "Europe/London")
@@ -52,6 +52,25 @@ struct PersistenceTests {
         let definitions = try context.fetch(FetchDescriptor<TrackingDefinition>())
         #expect(definitions.contains { $0.name == "Revised mood" && $0.isArchived && $0.category == .bad })
         #expect(definitions.contains { $0.kind == .measurement && $0.measurement.unit == "L" })
+    }
+
+    @Test func journalPreviewKeepsClassificationAndAttachmentPresenceWithoutMaterializingMedia() throws {
+        let container = try FeltStore.makeContainer(inMemory: true)
+        let attachment = JournalAttachment(fileName: "sample.txt", type: "public.plain-text", data: Data([0xfb, 0xff]))
+        let entry = try FeltStore.saveEntry(.init(attachments: [attachment]), in: container.mainContext)
+        let publicPreview = entry.preview
+        #expect(publicPreview.isReadable && publicPreview.content.hasContent)
+        #expect(publicPreview.content.attachments?.first?.id == attachment.id)
+        #expect(publicPreview.content.attachments?.first?.data.isEmpty == true)
+        #expect(entry.content.attachments == [attachment])
+
+        // Changing privacy alone preserves editedAt and must still update the preview.
+        let editedAt = entry.modifiedAt
+        try entry.sealAsPrivate()
+        #expect(entry.modifiedAt == editedAt && entry.preview.content.isPrivate == true)
+        let policy = SensitiveJournalPolicy()
+        #expect(!policy.allows(entry.preview.content, on: .journal, readable: entry.preview.isReadable))
+        #expect(!policy.allows(entry.preview.content, on: .sharedReport, readable: entry.preview.isReadable))
     }
 
     @Test func draftRetrySavesOneEntryWithTheSameIdentity() throws {

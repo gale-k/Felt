@@ -2,7 +2,7 @@ import CloudKit
 import Foundation
 
 enum FeltCloudIssue: LocalizedError {
-    case accountUnavailable, accountChanged, conflictingRecord, invalidRecord, missingSyncState
+    case accountUnavailable, accountChanged, conflictingRecord, invalidRecord, unsupportedRecordVersion, missingSyncState
 
     var errorDescription: String? {
         switch self {
@@ -10,6 +10,7 @@ enum FeltCloudIssue: LocalizedError {
         case .accountChanged: "Felt is paused because this device is signed into a different iCloud account."
         case .conflictingRecord: "A newer change arrived. Felt will retry automatically."
         case .invalidRecord: "Felt couldn’t read a record from iCloud. Your local data is still available."
+        case .unsupportedRecordVersion: "Update Felt to continue syncing these records. Your local data is still available."
         case .missingSyncState: "Felt couldn’t read its saved iCloud connection."
         }
     }
@@ -27,6 +28,7 @@ struct FeltCloudTransport {
     struct Remote {
         let record: CKRecord
         let digest: String
+        let version: Int
         var date: Date? { record.encryptedValues["editedAt"] as? Date }
         var bytes: Int { (record["bytes"] as? NSNumber)?.intValue ?? 32 * 1024 * 1024 }
     }
@@ -42,7 +44,10 @@ struct FeltCloudTransport {
         let name: String
         let original: String?
         let snapshot: FeltCloudRecord.Snapshot?
+        let originalChangeTag: String?
         var digest: String { snapshot?.digest ?? FeltCloudChange.deleted }
+        // Tombstones must also be protected from older writers.
+        var version: Int { name.hasPrefix("habit-") ? FeltCloudRecord.protectedHabitVersion : 1 }
     }
 
     func account() async throws -> String {
@@ -110,7 +115,7 @@ struct FeltCloudTransport {
                 let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
                 guard FeltCloudRecord.digest(bytes) == remote.digest,
                       let row = try? JSONDecoder().decode(FeltCloudRecord.self, from: bytes),
-                      row.name == id.recordName else { throw FeltCloudIssue.invalidRecord }
+                      row.name == id.recordName, row.wireVersion == remote.version else { throw FeltCloudIssue.invalidRecord }
                 decoded[id.recordName] = row
             }
         }
@@ -123,7 +128,7 @@ struct FeltCloudTransport {
         }
     }
 
-    private static func batches<Item>(_ items: [Item], bytes: (Item) -> Int) -> [ArraySlice<Item>] {
+    static func batches<Item>(_ items: [Item], bytes: (Item) -> Int) -> [ArraySlice<Item>] {
         // Bound each CloudKit operation by record count and asset bytes.
         var batches: [ArraySlice<Item>] = []
         var offset = 0
@@ -157,14 +162,17 @@ struct FeltCloudTransport {
             switch lookup {
             case .success(let previous):
                 // A late edit must go through the merge policy before we can overwrite it.
-                guard try metadata(previous).digest == write.original else { throw FeltCloudIssue.conflictingRecord }
+                guard try metadata(previous).digest == write.original,
+                      write.originalChangeTag == nil || previous.recordChangeTag == write.originalChangeTag else {
+                    throw FeltCloudIssue.conflictingRecord
+                }
                 record = previous
             case .failure(let error):
                 guard (error as? CKError)?.code == .unknownItem else { throw error }
                 guard write.original == nil else { throw FeltCloudIssue.conflictingRecord }
                 record = CKRecord(recordType: Self.recordType, recordID: id)
             }
-            record["version"] = 1 as NSNumber
+            record["version"] = write.version as NSNumber
             record["bytes"] = (write.snapshot?.bytes.count ?? 0) as NSNumber
             record.encryptedValues["digest"] = write.digest as NSString
             record.encryptedValues.setObject(write.snapshot?.record.editedAt as NSDate?, forKey: "editedAt")
@@ -194,8 +202,12 @@ struct FeltCloudTransport {
     }
 
     private func metadata(_ record: CKRecord) throws -> Remote {
-        guard (record["version"] as? NSNumber)?.intValue == 1,
-              let digest = record.encryptedValues["digest"] as? String else { throw FeltCloudIssue.invalidRecord }
-        return Remote(record: record, digest: digest)
+        guard let version = (record["version"] as? NSNumber)?.intValue else { throw FeltCloudIssue.invalidRecord }
+        let isHabit = record.recordID.recordName.hasPrefix("habit-")
+        guard version == 1 || (isHabit && version == FeltCloudRecord.protectedHabitVersion) else {
+            throw FeltCloudIssue.unsupportedRecordVersion
+        }
+        guard let digest = record.encryptedValues["digest"] as? String else { throw FeltCloudIssue.invalidRecord }
+        return Remote(record: record, digest: digest, version: version)
     }
 }

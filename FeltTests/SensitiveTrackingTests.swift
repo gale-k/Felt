@@ -70,6 +70,68 @@ struct SensitiveTrackingTests {
         #expect(!unmarked.allows(entry.content, on: .export))
     }
 
+    @Test func addingAPlacementToACustomSensitiveGroupPermanentlyProtectsEarlierEntries() throws {
+        let container = try FeltStore.makeContainer(inMemory: true)
+        let context = container.mainContext
+        try FeltStore.seedDefinitions(in: context)
+        let health = try #require(StarterTrackingCatalogue.bundled.groups.first { $0.key == "health" })
+        let places = try #require(StarterTrackingCatalogue.bundled.groups.first { $0.key == "places" })
+        let gym = try #require(StarterTrackingCatalogue.items(in: health).first { $0.name == "Gym" })
+        let otherPlace = try #require(StarterTrackingCatalogue.items(in: places).first { $0.id != gym.id })
+        try FeltStore.enableCatalogueGroup(health, itemIDs: [gym.id], in: context)
+        let definition = try #require(context.fetch(FetchDescriptor<TrackingDefinition>()).first { $0.name == "Gym" && !$0.isArchived })
+        let entry = try FeltStore.saveEntry(.init(note: "Earlier gym note", activities: [definition.activityObservation()]), in: context)
+        try FeltStore.enableCatalogueGroup(places, itemIDs: [otherPlace.id], in: context)
+        let group = try #require(context.fetch(FetchDescriptor<TrackingGroup>()).first { $0.name == places.name })
+        try FeltStore.updateGroupPrivacy(group.id, sensitive: true, concealed: false, in: context)
+        #expect(entry.content.isPrivate != true)
+
+        // The optional group isn't sensitive by default, but its new shared placement is private.
+        try FeltStore.enableCatalogueGroup(places, itemIDs: [gym.id], in: context)
+        #expect(entry.content.isPrivate == true)
+        try FeltStore.updateGroupPrivacy(group.id, sensitive: false, concealed: false, in: context)
+        let policy = try SensitiveJournalPolicy.load(in: context)
+        #expect(!policy.hides(definition, unlocked: false))
+        #expect(!policy.allows(entry.content, on: .journal))
+        #expect(!policy.allows(entry.content, on: .export, unlocked: true))
+    }
+
+    @Test func renamingAMeasurementToASensitiveNameDoesNotUnprotectItsHistoryLater() throws {
+        let container = try FeltStore.makeContainer(inMemory: true)
+        let context = container.mainContext
+        var definitionContent = DefinitionContent(kind: .measurement, name: "Personal rating")
+        let definition = try FeltStore.saveDefinition(definitionContent, in: context)
+        let entry = try FeltStore.saveEntry(.init(measurements: [definition.measurementObservation(value: 3)]), in: context)
+        definitionContent.name = "Libido"
+        try FeltStore.saveDefinition(definitionContent, editing: definition, in: context)
+        definitionContent.name = "Personal rating"
+        try FeltStore.saveDefinition(definitionContent, editing: definition, in: context)
+        let policy = try SensitiveJournalPolicy.load(in: context)
+        #expect(entry.content.isPrivate == true)
+        #expect(!policy.allows(entry.content, on: .export))
+    }
+
+    @Test func removingSensitiveClassificationThroughSyncKeepsPreviouslyHiddenHistoryPrivate() throws {
+        let container = try FeltStore.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let group = TrackingGroup(kind: .activity, content: .init(name: "Quiet exercise"))
+        context.insert(group)
+        try context.save()
+        let activity = try FeltStore.saveDefinition(.init(kind: .activity, name: "Walk", group: group.name), in: context)
+        try FeltStore.updateGroupPrivacy(group.id, sensitive: true, concealed: false, in: context)
+        // Reproduce a journal from a build that classified a row dynamically without sealing it.
+        let entry = try FeltStore.saveEntry(.init(activities: [activity.activityObservation()]), in: context)
+        let previousPolicy = try SensitiveJournalPolicy.load(in: context)
+        #expect(entry.content.isPrivate != true && !previousPolicy.allows(entry.content, on: .export))
+        let name = FeltCloudRecord.key("privacy", group.id)
+        let before = try #require(FeltCloudRecord.snapshots(FeltStore.makeBackup(in: context))[name])
+        let record = FeltCloudRecord.privacy(.init(group: group.id, isSensitive: false, concealsLogging: false))
+        let skipped = try FeltStore.applyCloudChanges([.init(name: name, before: before.digest, record: record)], in: context)
+        let updated = try SensitiveJournalPolicy.load(in: context)
+        #expect(skipped.isEmpty && !updated.isSensitive(groupID: group.id))
+        #expect(entry.content.isPrivate == true && !updated.allows(entry.content, on: .export))
+    }
+
     @Test func privateMeasurementAndHealthWriteEligibilityStaySeparate() throws {
         let container = try FeltStore.makeContainer(inMemory: true)
         let context = container.mainContext

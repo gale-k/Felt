@@ -2,13 +2,13 @@
 
 Open **Settings → iCloud Backup**. Enter and confirm a backup password, or turn off encryption if you want an unencrypted file. Tap **Save Backup**, choose **iCloud Drive** in the system picker, then save. You can choose a local folder or an external drive from the same picker. Keep the password with your other recovery information. Felt does not store it.
 
-A backup contains saved journal entries and their attachments, observations, habit history, tracking definitions and groups, catalogue placements, logging exclusions, selection styles and writing templates. It includes private entries after device authentication. Unfinished drafts, device appearance preferences and raw Apple Health readings stay outside the backup. The same privacy policy continues to exclude private entries from general sharing and CSV.
+A backup contains saved journal entries and their attachments, observations, habit history and log links, tracking definitions and groups, catalogue placements, logging exclusions, selection styles and writing templates. It includes private entries after device authentication. Unfinished drafts, device appearance preferences and raw Apple Health readings stay outside the backup. The same privacy policy continues to exclude private entries from general sharing and CSV.
 
 On another device or after reinstalling, open **Settings → iCloud Backup → Choose Backup File** and select the file. Unlock the file if it has a password. The preview shows the backup date and counts before you choose **Restore Backup**. Restore adds missing entries and habits by their original IDs and keeps your existing edits. It also restores tracking settings when the local journal and habits are empty and the library still matches Felt’s current starters. Restoration preserves restricted entries and the recorded dates of habit completions.
 
 Backups are manual snapshots. The system handles uploading the saved file to iCloud Drive. Keep dated copies if you want more than one point in time. Use **iCloud Drive** on both devices with the same Apple Account to restore a cloud copy.
 
-Use [iCloud Sync](ICLOUD_SYNC.md) for automatic updates between devices. Sync carries deletions between devices, so keep a dated backup when you want a separate recovery copy.
+Use iCloud Sync for automatic updates between devices. An explicit restore can recover a deleted entry or goal on your other devices when sync runs. Felt still syncs later deletions. Keep a dated backup when you want a separate recovery copy. [iCloud Sync](ICLOUD_SYNC.md)
 
 ## Format
 

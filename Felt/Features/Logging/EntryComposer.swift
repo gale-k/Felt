@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftData
 import SwiftUI
 
@@ -15,24 +16,25 @@ struct EntryComposerRequest: Identifiable {
     let id = UUID()
     fileprivate let intent: EntryIntent
     fileprivate let content: EntryContent
-    fileprivate let existingEntry: JournalEntry?
+    // Keep the original snapshot in content, without retaining a deletable SwiftData model.
+    fileprivate let isEditing: Bool
 
     static func new(intent: EntryIntent = .mood, date: Date = .now, mood: MoodSnapshot? = nil) -> Self {
         var content = EntryContent()
         content.occurredAt = date
         content.mood = mood
-        return Self(intent: intent, content: content, existingEntry: nil)
+        return Self(intent: intent, content: content, isEditing: false)
     }
 
     static func edit(entry: JournalEntry) -> Self {
         let content = entry.content
-        return Self(intent: .forContent(content), content: content, existingEntry: entry)
+        return Self(intent: .forContent(content), content: content, isEditing: true)
     }
 
     static func duplicate(entry: JournalEntry) -> Self {
         var content = entry.content
         content.entryID = UUID()
-        return Self(intent: .forContent(content), content: content, existingEntry: nil)
+        return Self(intent: .forContent(content), content: content, isEditing: false)
     }
 }
 
@@ -79,6 +81,7 @@ struct EntryComposer: View {
     @State private var tagsText: String
     @State private var showsWriting: Bool
     @State private var recording = false
+    @State private var selectedPhoto: PhotosPickerItem?
     @State private var showsMeasurements: Bool
     @State private var showsObservationDetails = false
     @State private var usage = TrackingUsage()
@@ -128,7 +131,7 @@ struct EntryComposer: View {
             }
             .background(FeltTheme.canvas)
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle(request.existingEntry == nil ? "log" : "edit entry.")
+            .navigationTitle(request.isEditing ? "edit entry." : "log")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -181,6 +184,7 @@ struct EntryComposer: View {
             }
             .task { loadDraftIfNeeded() }
             .task(id: recentEntries.map(\.modifiedAt)) { refreshUsage() }
+            .task(id: selectedPhoto) { await importPhoto(selectedPhoto) }
             .onChange(of: privateAccess.isUnlocked) { _, unlocked in
                 refreshUsage()
                 if !unlocked {
@@ -241,7 +245,7 @@ struct EntryComposer: View {
     }
 
     private var needsPrivateAccess: Bool { !privateAccess.isUnlocked && privacy.containsSensitiveContent(content) }
-    private var canSave: Bool { pendingDraft == nil && !needsPrivateAccess && content.hasContent }
+    private var canSave: Bool { pendingDraft == nil && selectedPhoto == nil && !needsPrivateAccess && content.hasContent }
 
     private func refreshUsage() {
         usage = TrackingUsage(entries: recentEntries.filter {
@@ -375,7 +379,7 @@ struct EntryComposer: View {
                     JournalTemplateMenu(note: $content.note)
                 }
                 .buttonStyle(.borderless)
-                JournalAttachments(items: $content.attachments, recording: $recording,
+                JournalAttachments(items: $content.attachments, recording: $recording, photo: $selectedPhoto,
                                    previewsRequireUnlock: privacy.containsSensitiveContent(content))
             }
             .padding(.top, 9)
@@ -730,7 +734,7 @@ struct EntryComposer: View {
     }
 
     private func loadDraftIfNeeded() {
-        guard request.existingEntry == nil, !triedDraftLoad else { return }
+        guard !request.isEditing, !triedDraftLoad else { return }
         triedDraftLoad = true
         do {
             pendingDraft = try FeltStore.loadDraft()
@@ -769,7 +773,7 @@ struct EntryComposer: View {
     }
 
     private func storeDraft() {
-        guard canWriteDraft, !committed, request.existingEntry == nil else { return }
+        guard canWriteDraft, !committed, !request.isEditing else { return }
         do {
             try FeltStore.saveDraft(content.hasContent ? content : nil, ownedBy: content.entryID)
             failedToSaveDraft = false
@@ -784,11 +788,30 @@ struct EntryComposer: View {
         }
     }
 
+    private func importPhoto(_ photo: PhotosPickerItem?) async {
+        guard let photo else { return }
+        // The composer owns this transfer so collapsing the writing section
+        // cannot cancel it or allow Save while the selected photo is pending.
+        defer { if !Task.isCancelled && selectedPhoto == photo { selectedPhoto = nil } }
+        do {
+            guard let data = try await photo.loadTransferable(type: Data.self) else {
+                throw JournalAttachment.Failure.invalidImage
+            }
+            guard !Task.isCancelled, selectedPhoto == photo else { return }
+            let attachment = try JournalAttachment.photo(data)
+            content.attachments = try attachment.appended(to: content.attachments)
+        } catch {
+            if !Task.isCancelled && selectedPhoto == photo { problem = error.localizedDescription }
+        }
+    }
+
     private func save() {
+        guard canSave, !committed, !recording else { return }
         do {
             var updated = content
             updated.tags = Self.tags(in: tagsText)
-            _ = try FeltStore.saveEntry(updated, editing: request.existingEntry, in: context, privacy: privacy)
+            let original = request.isEditing ? request.content : nil
+            _ = try FeltStore.saveEntry(updated, replacing: original, in: context, privacy: privacy)
             committed = true
         } catch {
             problem = (error as? LocalizedError)?.errorDescription ?? "Felt couldn’t save your entry. Your changes are still here."

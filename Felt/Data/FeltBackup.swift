@@ -24,6 +24,18 @@ struct FeltBackup: Codable {
         let createdAt: Date
         let modifiedAt: Date
         let isArchived: Bool
+        // Earlier backups and CloudKit records have no rule and stay manual.
+        var logRule: HabitLogRule? = nil
+        // An older client can read this goal as manual without mistaking an untick rule for a tick rule.
+        var untickLogItemIDs: [UUID]? = nil
+        // Existing backups decode with no continuations until an item is merged.
+        var continuations: [HabitLogReplacement]? = nil
+        // Set only in the CloudKit payload. Portable backups keep their original format.
+        var cloudVersion: Int? = nil
+
+        var resolvedLogRule: HabitLogRule? {
+            untickLogItemIDs.map(HabitLogRule.untickWhenLogged) ?? logRule
+        }
     }
 
     struct Completion: Codable {
@@ -102,18 +114,26 @@ extension FeltStore {
         var restoredLibrary = false
     }
 
-    static func makeBackup(in context: ModelContext) throws -> FeltBackup {
-        let policy = try SensitiveJournalPolicy.load(in: context)
-        let entries = try context.fetch(FetchDescriptor<JournalEntry>(sortBy: [SortDescriptor(\.occurredAt)])).map { entry in
-            guard entry.historyIsReadable else { throw FeltStoreError.unreadableHistory }
-            var content = entry.content
-            // Carry the privacy decision even if a later restore uses a different library.
-            if policy.containsSensitiveContent(content) { content.isPrivate = true }
-            return FeltBackup.Entry(content: content, createdAt: entry.createdAt, modifiedAt: entry.modifiedAt)
+    static func makeBackup(in context: ModelContext, includesEntries: Bool = true) throws -> FeltBackup {
+        var entries: [FeltBackup.Entry] = []
+        if includesEntries {
+            let policy = try SensitiveJournalPolicy.load(in: context)
+            entries = try context.fetch(FetchDescriptor<JournalEntry>(sortBy: [SortDescriptor(\.occurredAt)])).map {
+                try backupEntry($0, privacy: policy)
+            }
         }
+        let links = Dictionary(grouping: try context.fetch(FetchDescriptor<HabitLogLink>()), by: \.habitID)
+        let untickIDs = Set(try context.fetch(FetchDescriptor<HabitLogUntick>()).map(\.habitID))
+        let continuations = Dictionary(grouping: try context.fetch(FetchDescriptor<HabitLogContinuation>()), by: \.habitID)
         let habits = try context.fetch(FetchDescriptor<Habit>()).map {
-            FeltBackup.SavedHabit(id: $0.id, name: $0.name, symbol: $0.symbol, createdAt: $0.createdAt,
-                                  modifiedAt: $0.modifiedAt, isArchived: $0.isArchived)
+            let logRule = links[$0.id]?.first?.rule
+            let untickItems = untickIDs.contains($0.id) ? logRule?.itemIDs : nil
+            let replacements = HabitLogReplacement.normalized(continuations[$0.id, default: []].map(\.replacement),
+                                                               selectedIDs: Set(logRule?.itemIDs ?? []))
+            return FeltBackup.SavedHabit(id: $0.id, name: $0.name, symbol: $0.symbol, createdAt: $0.createdAt,
+                                         modifiedAt: $0.modifiedAt, isArchived: $0.isArchived,
+                                         logRule: untickItems == nil ? logRule : nil, untickLogItemIDs: untickItems,
+                                         continuations: replacements.isEmpty ? nil : replacements)
         }
         let completions = try context.fetch(FetchDescriptor<HabitCompletion>()).map {
             FeltBackup.Completion(id: $0.id, habitID: $0.habitID, dayKey: $0.dayKey,
@@ -123,6 +143,14 @@ extension FeltStore {
                               library: backupLibrary(in: context))
     }
 
+    static func backupEntry(_ entry: JournalEntry, privacy: SensitiveJournalPolicy) throws -> FeltBackup.Entry {
+        var snapshot = entry.fullSnapshot
+        guard snapshot.isReadable else { throw FeltStoreError.unreadableHistory }
+        // Carry the privacy decision even if a later restore uses a different library.
+        if privacy.containsSensitiveContent(snapshot.content) { snapshot.content.isPrivate = true }
+        return .init(content: snapshot.content, createdAt: entry.createdAt, modifiedAt: entry.modifiedAt)
+    }
+
     /// The starter library can be replaced if it is still pristine. An
     /// established journal merges missing records and keeps its own library.
     static func restoreBackup(_ backup: FeltBackup, in context: ModelContext) throws -> BackupRestoreResult {
@@ -130,6 +158,7 @@ extension FeltStore {
         let entries = try context.fetch(FetchDescriptor<JournalEntry>())
         let habits = try context.fetch(FetchDescriptor<Habit>())
         let completions = try context.fetch(FetchDescriptor<HabitCompletion>())
+        let priorIntents = Dictionary(grouping: try context.fetch(FetchDescriptor<FeltCloudRestoreIntent>()), by: \.recordName)
         var restoreLibrary = false
         if entries.isEmpty && habits.isEmpty && completions.isEmpty {
             let starter = try makeContainer(inMemory: true)
@@ -141,15 +170,27 @@ extension FeltStore {
             var result = BackupRestoreResult(restoredLibrary: restoreLibrary)
             if restoreLibrary { try replaceStarterLibrary(with: backup.library, in: context) }
 
+            // Mark only rows this restore actually inserts, replacing any
+            // previous attempt for a row that the user deleted and restored again.
+            func markRestored(_ name: String) {
+                for intent in priorIntents[name, default: []] { context.delete(intent) }
+                context.insert(FeltCloudRestoreIntent(recordName: name))
+            }
+
             let entryIDs = Set(entries.map(\.id))
             for entry in backup.entries where !entryIDs.contains(entry.content.entryID) {
                 context.insert(try JournalEntry(restoring: entry.content, createdAt: entry.createdAt, modifiedAt: entry.modifiedAt))
+                markRestored(FeltCloudRecord.key("entry", entry.content.entryID))
                 result.entries += 1
             }
             var habitIDs = Set(habits.map(\.id))
             for habit in backup.habits where habitIDs.insert(habit.id).inserted {
                 context.insert(Habit(name: habit.name, symbol: habit.symbol, createdAt: habit.createdAt,
                                      id: habit.id, modifiedAt: habit.modifiedAt, isArchived: habit.isArchived))
+                if let rule = habit.resolvedLogRule {
+                    try applyHabitLogRule(rule, to: habit.id, continuations: habit.continuations ?? [], in: context)
+                }
+                markRestored(FeltCloudRecord.key("habit", habit.id))
                 result.habits += 1
             }
 
@@ -161,6 +202,7 @@ extension FeltStore {
                 if days[row.habitID, default: []].insert(row.dayKey).inserted {
                     context.insert(HabitCompletion(id: row.id, habitID: row.habitID, dayKey: row.dayKey,
                                                    completedAt: row.completedAt, createdAt: row.createdAt))
+                    markRestored(FeltCloudRecord.key("completion", row.habitID, row.dayKey))
                     result.completions += 1
                 }
             }

@@ -50,8 +50,9 @@ struct LatelyView: View {
     @AppStorage("felt.lately.oldestFirst") private var oldestFirst = false
 
     var body: some View {
-        let shown = filtered
-        let hasVisibleEntries = !visibleEntries.isEmpty
+        let visible = visibleEntries
+        let shown = filtered(visible)
+        let hasVisibleEntries = !visible.isEmpty
         let pinned = shown.filter(\.isPinned)
         let grouped = Dictionary(grouping: shown.filter { !$0.isPinned }) {
             calendar.dateInterval(of: grouping.component, for: $0.occurredAt)?.start ?? calendar.startOfDay(for: $0.occurredAt)
@@ -174,10 +175,12 @@ struct LatelyView: View {
         }
     }
 
-    private var visibleEntries: [JournalEntry] {
-        entries.filter {
-            privacy.allows($0.content, on: limitToDay ? .calendar : .journal,
-                           unlocked: privateAccess.isUnlocked, readable: $0.historyIsReadable)
+    private var visibleEntries: [EntryContent] {
+        // Only metadata is needed for search and rows. Exports still read the full entry.
+        entries.compactMap { entry in
+            let preview = entry.preview
+            return privacy.allows(preview.content, on: limitToDay ? .calendar : .journal,
+                                  unlocked: privateAccess.isUnlocked, readable: preview.isReadable) ? preview.content : nil
         }
     }
 
@@ -190,7 +193,7 @@ struct LatelyView: View {
         exportsJournal = true
     }
 
-    private var filtered: [EntryContent] {
+    private func filtered(_ visible: [EntryContent]) -> [EntryContent] {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let aliases = term.isEmpty ? [:] : Dictionary(grouping: bindings, by: \.targetID).mapValues {
             $0.flatMap { StarterTrackingCatalogue.itemsByKey[$0.key]?.names ?? [] }
@@ -199,11 +202,10 @@ struct LatelyView: View {
         let placements = term.isEmpty ? [:] : Dictionary(grouping: memberships, by: \.definitionID).mapValues {
             $0.compactMap { groupNames[$0.groupID] }
         }
-        let result = visibleEntries.lazy.filter { entry in
+        let result = visible.lazy.filter { entry in
             (!favoriteOnly || entry.isFavorite)
             && (!limitToDay || calendar.isDate(entry.occurredAt, inSameDayAs: day))
         }
-        .map(\.content)
         .filter { entry in
             guard mood == nil || entry.mood?.category == mood else { return false }
             if term.isEmpty { return true }

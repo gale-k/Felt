@@ -39,15 +39,42 @@ enum FeltSchemaV5: VersionedSchema {
     static var models: [any PersistentModel.Type] { FeltSchemaV4.models + [ActivityGroupExclusion.self] }
 }
 
+enum FeltSchemaV6: VersionedSchema {
+    static var versionIdentifier = Schema.Version(6, 0, 0)
+    static var models: [any PersistentModel.Type] { FeltSchemaV5.models + [HabitLogLink.self] }
+}
+
+enum FeltSchemaV7: VersionedSchema {
+    static var versionIdentifier = Schema.Version(7, 0, 0)
+    static var models: [any PersistentModel.Type] { FeltSchemaV6.models + [HabitLogUntick.self] }
+}
+
+/// A backup restore records its pending sync intent in the same transaction.
+enum FeltSchemaV8: VersionedSchema {
+    static var versionIdentifier = Schema.Version(8, 0, 0)
+    static var models: [any PersistentModel.Type] { FeltSchemaV7.models + [FeltCloudRestoreIntent.self] }
+}
+
+/// Goal item merges add dated matches without rewriting existing log rules.
+enum FeltSchemaV9: VersionedSchema {
+    static var versionIdentifier = Schema.Version(9, 0, 0)
+    static var models: [any PersistentModel.Type] { FeltSchemaV8.models + [HabitLogContinuation.self] }
+}
+
 enum FeltMigrationPlan: SchemaMigrationPlan {
     static var schemas: [any VersionedSchema.Type] {
-        [FeltSchemaV1.self, FeltSchemaV2.self, FeltSchemaV3.self, FeltSchemaV4.self, FeltSchemaV5.self]
+        [FeltSchemaV1.self, FeltSchemaV2.self, FeltSchemaV3.self, FeltSchemaV4.self, FeltSchemaV5.self,
+         FeltSchemaV6.self, FeltSchemaV7.self, FeltSchemaV8.self, FeltSchemaV9.self]
     }
     static var stages: [MigrationStage] {
         [.lightweight(fromVersion: FeltSchemaV1.self, toVersion: FeltSchemaV2.self),
          .lightweight(fromVersion: FeltSchemaV2.self, toVersion: FeltSchemaV3.self),
          .lightweight(fromVersion: FeltSchemaV3.self, toVersion: FeltSchemaV4.self),
-         .lightweight(fromVersion: FeltSchemaV4.self, toVersion: FeltSchemaV5.self)]
+         .lightweight(fromVersion: FeltSchemaV4.self, toVersion: FeltSchemaV5.self),
+         .lightweight(fromVersion: FeltSchemaV5.self, toVersion: FeltSchemaV6.self),
+         .lightweight(fromVersion: FeltSchemaV6.self, toVersion: FeltSchemaV7.self),
+         .lightweight(fromVersion: FeltSchemaV7.self, toVersion: FeltSchemaV8.self),
+         .lightweight(fromVersion: FeltSchemaV8.self, toVersion: FeltSchemaV9.self)]
     }
 }
 
@@ -57,10 +84,13 @@ enum FeltStoreError: LocalizedError, Equatable {
     case invalidMeasurement
     case invalidEmotionIntensity
     case unreadableHistory
+    case entryChanged
+    case entryDeleted
     case emptyName
     case changedDefinitionKind
     case duplicateGroup
     case unscheduledDay
+    case emptyHabitLogRule
     case unsupportedDraft
     case draftOccupied
 
@@ -71,10 +101,13 @@ enum FeltStoreError: LocalizedError, Equatable {
         case .invalidMeasurement: "Check the measurement range, step or value."
         case .invalidEmotionIntensity: "Choose an emotion intensity from 1 to 5."
         case .unreadableHistory: "Some recorded details could not be read. The entry was kept as it was."
+        case .entryChanged: "This entry changed after you opened it. Your edits are still open."
+        case .entryDeleted: "This entry was deleted after you opened it. Your edits are still open."
         case .emptyName: "Enter a name before saving."
         case .changedDefinitionKind: "Choose the original tracking type before saving."
         case .duplicateGroup: "A group with this name already exists."
         case .unscheduledDay: "This habit was not scheduled for that day."
+        case .emptyHabitLogRule: "Choose at least one log item."
         case .unsupportedDraft: "This draft was created by a different version of Felt."
         case .draftOccupied: "Another unfinished entry is already saved on this device."
         }
@@ -90,7 +123,7 @@ enum FeltStore {
     #endif
 
     static func makeContainer(inMemory: Bool = false, storeURL: URL? = nil) throws -> ModelContainer {
-        let schema = Schema(versionedSchema: FeltSchemaV5.self)
+        let schema = Schema(versionedSchema: FeltSchemaV9.self)
         let configuration: ModelConfiguration
         if let storeURL {
             configuration = ModelConfiguration("Felt", schema: schema, url: storeURL, cloudKitDatabase: .none)
@@ -133,7 +166,9 @@ enum FeltStore {
                 try seedPrivateMeasurements(in: context)
                 try SensitiveJournalPolicy.load(in: context).sealExistingEntries(in: context)
             }
-            if preferences.starterRevision < 7 { try consolidateStarterGroups(in: context) }
+            if preferences.starterRevision < 7 {
+                try SensitiveJournalPolicy.preserveHistory(in: context) { try consolidateStarterGroups(in: context) }
+            }
             preferences.markSeedRevision(StarterDefinitions.revision)
         }
     }
@@ -167,12 +202,19 @@ enum FeltStore {
         }
         try commit(in: context) {
             if let existing {
-                for member in members {
-                    var revised = member.content
-                    revised.group = content.name
-                    member.apply(revised)
+                let renameMembersAndUpdate = {
+                    for member in members {
+                        var revised = member.content
+                        revised.group = content.name
+                        member.apply(revised)
+                    }
+                    existing.apply(content)
                 }
-                existing.apply(content)
+                if kind == .activity && existing.name != content.name {
+                    try SensitiveJournalPolicy.preserveHistory(in: context, while: renameMembersAndUpdate)
+                } else {
+                    renameMembersAndUpdate()
+                }
             } else {
                 context.insert(TrackingGroup(kind: kind, content: content))
             }
@@ -329,25 +371,31 @@ enum FeltStore {
 
     @discardableResult
     static func saveEntry(
-        _ content: EntryContent, editing existing: JournalEntry? = nil, in context: ModelContext,
+        _ content: EntryContent, replacing original: EntryContent? = nil, in context: ModelContext,
         privacy: SensitiveJournalPolicy? = nil
     ) throws -> JournalEntry {
         try validate(content)
 
-        // The ID survives draft preservation. If the app stopped after saving
-        // the entry but before clearing its draft, retrying updates that row.
         let id = content.entryID
-        let match = try existing ?? context.fetch(
+        let match = try context.fetch(
             FetchDescriptor<JournalEntry>(predicate: #Predicate { $0.id == id })
         ).first
         if let match, !match.historyIsReadable { throw FeltStoreError.unreadableHistory }
+        let current = match?.content
+        if let original {
+            // A cloud update can preserve the timestamp. Compare the snapshot
+            // opened by the editor and require the original row to still exist.
+            guard let current else { throw FeltStoreError.entryDeleted }
+            guard current == original else { throw FeltStoreError.entryChanged }
+        }
 
-        return try commit(in: context) {
+        return try commit(in: context, changedEntryNames: [FeltCloudRecord.key("entry", id)]) {
+            // A recovered new draft keeps its ID when retrying an interrupted save.
             let entry = match ?? JournalEntry(id: id)
             var revised = content
             // A private entry stays protected across edits, even if the
             // original tracking group is later moved or reclassified.
-            if match?.content.isPrivate == true || privacy?.containsSensitiveContent(content) == true {
+            if current?.isPrivate == true || privacy?.containsSensitiveContent(content) == true {
                 revised.isPrivate = true
             }
             try entry.apply(revised)
@@ -357,7 +405,7 @@ enum FeltStore {
     }
 
     static func delete(_ entry: JournalEntry, in context: ModelContext) throws {
-        try commit(in: context) { context.delete(entry) }
+        try commit(in: context, changedEntryNames: [FeltCloudRecord.key("entry", entry.id)]) { context.delete(entry) }
     }
 
     @discardableResult
@@ -376,11 +424,12 @@ enum FeltStore {
 
         return try commit(in: context) {
             if let existing {
-                let moved = existing.kind == .activity && existing.group != content.group
-                existing.apply(content)
-                if moved {
-                    let privacy = try SensitiveJournalPolicy.load(in: context)
-                    if privacy.isSensitive(groupName: content.group) { try privacy.sealExistingEntries(in: context) }
+                let changesClassification = (existing.kind == .activity && existing.group != content.group)
+                    || (existing.kind == .measurement && existing.name != content.name)
+                if changesClassification {
+                    try SensitiveJournalPolicy.preserveHistory(in: context) { existing.apply(content) }
+                } else {
+                    existing.apply(content)
                 }
                 return existing
             }
@@ -392,18 +441,22 @@ enum FeltStore {
 
     /// Keep a canonical option for future logging while retaining archived IDs
     /// and the snapshots that historical charts still depend on.
-    static func mergeForFutureLogging(_ source: TrackingDefinition, into target: TrackingDefinition, in context: ModelContext) throws {
+    static func mergeForFutureLogging(_ source: TrackingDefinition, into target: TrackingDefinition,
+                                      at date: Date = .now, in context: ModelContext) throws {
         guard source.id != target.id, source.kind == target.kind, !target.isArchived else {
             throw FeltStoreError.changedDefinitionKind
         }
         try commit(in: context) {
-            try retireDuplicateForLogging(source, into: target, in: context)
+            try SensitiveJournalPolicy.preserveHistory(in: context) {
+                try retireDuplicateForLogging(source, into: target, at: date, in: context)
+            }
         }
     }
 
     /// Share the merge operation with seed upgrades while committing just once.
     /// Current aliases and secondary placements follow the retained definition.
-    static func retireDuplicateForLogging(_ source: TrackingDefinition, into target: TrackingDefinition, in context: ModelContext) throws {
+    static func retireDuplicateForLogging(_ source: TrackingDefinition, into target: TrackingDefinition,
+                                         at date: Date = .now, in context: ModelContext) throws {
         let sourceID = source.id
         let targetID = target.id
         let bindings = try context.fetch(FetchDescriptor<TrackingCatalogueBinding>(
@@ -421,6 +474,7 @@ enum FeltStore {
             if occupied.insert(link.groupID).inserted { link.redirect(to: targetID) }
             else { context.delete(link) }
         }
+        try continueHabitLogs(from: sourceID, to: targetID, at: date, in: context)
         var retired = source.content
         retired.isArchived = true
         if source.isFavorite && !target.isFavorite {
@@ -441,9 +495,75 @@ enum FeltStore {
         }
     }
 
-    static func insert(_ habit: Habit, in context: ModelContext) throws {
+    static func insert(_ habit: Habit, logRule: HabitLogRule? = nil, in context: ModelContext) throws {
         guard !habit.name.isEmpty else { throw FeltStoreError.emptyName }
-        try commit(in: context) { context.insert(habit) }
+        try commit(in: context) {
+            context.insert(habit)
+            if let logRule { try applyHabitLogRule(logRule, to: habit.id, in: context) }
+        }
+    }
+
+    static func update(_ habit: Habit, name: String, logRule: HabitLogRule?, in context: ModelContext) throws {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw FeltStoreError.emptyName }
+        try commit(in: context) {
+            try applyHabitLogRule(logRule, to: habit.id, in: context)
+            habit.update(name: name)
+        }
+    }
+
+    /// Used inside the same transaction for local edits, restore and sync.
+    static func applyHabitLogRule(_ rule: HabitLogRule?, to habitID: UUID, continuations: [HabitLogReplacement] = [],
+                                  in context: ModelContext) throws {
+        if rule?.itemIDs?.isEmpty == true { throw FeltStoreError.emptyHabitLogRule }
+        let links = try context.fetch(FetchDescriptor<HabitLogLink>(predicate: #Predicate { $0.habitID == habitID }))
+        if let rule {
+            if let first = links.first { first.apply(rule) }
+            else { context.insert(HabitLogLink(habitID: habitID, rule: rule)) }
+        }
+        for obsolete in links.dropFirst(rule == nil ? 0 : 1) { context.delete(obsolete) }
+
+        // Save the direction and its observation IDs together, including when switching rule types.
+        let markers = try context.fetch(FetchDescriptor<HabitLogUntick>(predicate: #Predicate { $0.habitID == habitID }))
+        if case .untickWhenLogged = rule {
+            if markers.isEmpty { context.insert(HabitLogUntick(habitID: habitID)) }
+            for duplicate in markers.dropFirst() { context.delete(duplicate) }
+        } else {
+            for marker in markers { context.delete(marker) }
+        }
+        try updateHabitContinuations(habitID, selectedIDs: Set(rule?.itemIDs ?? []), adding: continuations, in: context)
+    }
+
+    private static func updateHabitContinuations(_ habitID: UUID, selectedIDs: Set<UUID>, adding incoming: [HabitLogReplacement],
+                                                 in context: ModelContext) throws {
+        let stored = try context.fetch(FetchDescriptor<HabitLogContinuation>(predicate: #Predicate { $0.habitID == habitID }))
+        let desired = HabitLogReplacement.normalized(stored.map(\.replacement) + incoming, selectedIDs: selectedIDs)
+        var missing = Set(desired)
+        for continuation in stored where missing.remove(continuation.replacement) == nil { context.delete(continuation) }
+        for replacement in desired where missing.contains(replacement) {
+            context.insert(HabitLogContinuation(habitID: habitID, replacement: replacement))
+        }
+    }
+
+    private static func continueHabitLogs(from source: UUID, to target: UUID, at date: Date, in context: ModelContext) throws {
+        let links = try context.fetch(FetchDescriptor<HabitLogLink>())
+        guard !links.isEmpty else { return }
+        let existing = Dictionary(grouping: try context.fetch(FetchDescriptor<HabitLogContinuation>()), by: \.habitID)
+        let habits = Dictionary(grouping: try context.fetch(FetchDescriptor<Habit>()), by: \.id)
+        for link in links {
+            let selected = Set(link.rule.itemIDs ?? [])
+            // A chain of merges keeps matching the intermediate item for its
+            // recorded history and starts matching the latest one from this merge.
+            let replacements = existing[link.habitID, default: []].map(\.replacement)
+            var additions = replacements.filter { $0.replacementID == source }.map {
+                HabitLogReplacement(selectedID: $0.selectedID, replacementID: target, startsAt: max(date, $0.startsAt))
+            }
+            if selected.contains(source) { additions.append(.init(selectedID: source, replacementID: target, startsAt: date)) }
+            let desired = HabitLogReplacement.normalized(replacements + additions, selectedIDs: selected)
+            guard Set(desired) != Set(replacements) else { continue }
+            try updateHabitContinuations(link.habitID, selectedIDs: selected, adding: additions, in: context)
+            habits[link.habitID]?.first?.markLogRuleChanged(at: date)
+        }
     }
 
     static func setArchived(_ archived: Bool, for habit: Habit, in context: ModelContext) throws {
@@ -489,13 +609,18 @@ enum FeltStore {
         }) else { throw FeltStoreError.invalidMeasurement }
     }
 
-    static func commit<T>(in context: ModelContext, _ changes: () throws -> T) throws -> T {
+    static func commit<T>(in context: ModelContext, notifiesObservers: Bool = true,
+                          changedEntryNames: Set<String>? = nil, _ changes: () throws -> T) throws -> T {
         do {
             let result = try changes()
             if context.hasChanges {
                 try context.save()
-                // Sync observes only committed transactions, including changes made offline.
-                NotificationCenter.default.post(name: .feltStoreCommitted, object: context)
+                // Local-only sync metadata does not require another reconciliation pass.
+                if notifiesObservers {
+                    // A missing record set means wider changes may affect effective privacy.
+                    let info = changedEntryNames.map { ["feltChangedEntries": $0] }
+                    NotificationCenter.default.post(name: .feltStoreCommitted, object: context, userInfo: info)
+                }
             }
             return result
         } catch {
@@ -507,4 +632,8 @@ enum FeltStore {
 
 extension Notification.Name {
     static let feltStoreCommitted = Notification.Name("FeltStoreCommitted")
+}
+
+extension Notification {
+    var feltChangedEntryNames: Set<String>? { userInfo?["feltChangedEntries"] as? Set<String> }
 }

@@ -4,11 +4,14 @@ import SwiftUI
 struct GrowView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.calendar) private var calendar
+    @Environment(\.sensitivePolicy) private var privacy
     @Query(sort: \Habit.createdAt) private var habits: [Habit]
     @Query private var completions: [HabitCompletion]
-    @State private var showingHabitEditor = false
-    @State private var name = ""
-    @State private var symbol = "leaf"
+    @Query private var logLinks: [HabitLogLink]
+    @Query private var untickRules: [HabitLogUntick]
+    @Query private var continuations: [HabitLogContinuation]
+    @Query private var entries: [JournalEntry]
+    @State private var editor: GoalEditorRequest?
     @State private var failure: String?
     @State private var showingArchived = false
 
@@ -16,16 +19,20 @@ struct GrowView: View {
         TimelineView(.everyMinute) { timeline in
             let today = timeline.date
             let scheduled = habits.filter { $0.isScheduled(on: today, calendar: calendar) }
-            let checked = scheduled.filter { isDone($0, today: today) }.count
+            let index = HabitProgressIndex(completions: completions, links: logLinks, untickIDs: Set(untickRules.map(\.habitID)),
+                                           continuations: continuations, entries: entries,
+                                           privacy: privacy, asOf: today, calendar: calendar)
+            let progress = scheduled.map { index.progress(for: $0) }
+            let checked = progress.filter(\.isCompleteToday).count
             FeltPage {
                 FeltHeading(title: "grow.", subtitle: "Small things add up.", accent: FeltTheme.grow)
                 if scheduled.isEmpty {
                     FeltEmpty(title: "What would you like to make time for?",
-                              description: "Choose a daily habit and check it off when it happens.",
+                              description: "Set a daily goal and build a streak by checking it off or linking it to your log.",
                               symbol: "leaf", accent: FeltTheme.grow)
                 } else {
                     FeltCard(background: FeltTheme.growWash) {
-                        FeltSectionTitle(title: "Today’s habits")
+                        FeltSectionTitle(title: "Today’s goals")
                         Text("\(checked) of \(scheduled.count) completed")
                             .font(.subheadline)
                             .foregroundStyle(FeltTheme.grow)
@@ -34,25 +41,28 @@ struct GrowView: View {
                             .accessibilityHidden(true)
                     }
                     FeltCard {
-                        ForEach(scheduled) { habit in
+                        ForEach(Array(zip(scheduled, progress)), id: \.0.id) { habit, progress in
                             if habit.id != scheduled.first?.id { Divider().overlay(FeltTheme.rule) }
-                            habitRow(habit, today: today)
+                            habitRow(habit, progress: progress, today: today)
                         }
                     }
                 }
 
                 HStack {
                     Button {
-                        openHabitEditor()
+                        editor = GoalEditorRequest()
                     } label: {
-                        Label("New habit", systemImage: "plus")
+                        Label("New goal", systemImage: "plus")
                     }
+                    .accessibilityIdentifier("grow.newGoal")
                     .buttonStyle(.bordered)
                     .tint(FeltTheme.grow)
                     if !availableSuggestions.isEmpty {
                         Menu("Suggestions", systemImage: "sparkles") {
                             ForEach(availableSuggestions) { suggestion in
-                                Button(suggestion.name, systemImage: suggestion.symbol) { openHabitEditor(suggestion) }
+                                Button(suggestion.name, systemImage: suggestion.symbol) {
+                                    editor = GoalEditorRequest(suggestion: suggestion)
+                                }
                             }
                         }
                         .tint(FeltTheme.grow)
@@ -76,11 +86,11 @@ struct GrowView: View {
                 }
             }
         }
-        .alert("New daily habit", isPresented: $showingHabitEditor) {
-            TextField("Habit name", text: $name)
-            Button("Cancel", role: .cancel) {}
-            Button("Add", action: insertHabit)
-                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .sheet(item: $editor) { request in
+            GoalEditor(request: request)
+                #if os(macOS)
+                .frame(minWidth: 490, minHeight: 400)
+                #endif
         }
         .alert("Felt couldn’t save the change", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK", role: .cancel) { failure = nil }
@@ -89,26 +99,46 @@ struct GrowView: View {
         }
     }
 
-    private func habitRow(_ habit: Habit, today: Date) -> some View {
-        let done = isDone(habit, today: today)
+    private func habitRow(_ habit: Habit, progress: HabitProgress, today: Date) -> some View {
+        let done = progress.isCompleteToday
+        let logStatus: String? = if progress.blockedToday { "Incomplete from log" }
+        else if progress.loggedToday { "Completed from log" }
+        else { nil }
+        let linkDetail = progress.unticksWhenLogged ? "Unticks if logged" : progress.hasLogLink ? "Linked to log" : nil
         return HStack {
-            Button {
-                perform { try FeltStore.toggleCompletion(for: habit, on: today, in: context, calendar: calendar) }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: done ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(FeltTheme.grow)
-                    Text(habit.name).foregroundStyle(FeltTheme.ink)
-                    Spacer()
+            VStack(alignment: .leading, spacing: 4) {
+                Group {
+                    if let logStatus {
+                        // A saved log determines the day's status whenever the rule matches.
+                        completionLabel(habit.name, done: done, detail: logStatus)
+                            .accessibilityElement(children: .ignore)
+                    } else {
+                        Button {
+                            perform { try FeltStore.toggleCompletion(for: habit, on: today, in: context, calendar: calendar) }
+                        } label: {
+                            completionLabel(habit.name, done: done, detail: linkDetail)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .frame(minHeight: 44)
-                .contentShape(.rect)
+                .accessibilityLabel(habit.name)
+                .accessibilityValue(logStatus ?? (done ? "Completed" : "Outstanding"))
+                .accessibilityIdentifier("grow.goal")
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) { streakLabels(progress) }
+                    VStack(alignment: .leading, spacing: 4) { streakLabels(progress) }
+                }
+                .font(.caption)
+                .foregroundStyle(FeltTheme.mutedInk)
+                .padding(.leading, 30)
+                .padding(.bottom, 6)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(habit.name)
-            .accessibilityValue(done ? "Completed" : "Outstanding")
             Menu {
+                Button("Edit goal", systemImage: "pencil") {
+                    let link = logLinks.first { $0.habitID == habit.id }
+                    editor = GoalEditorRequest(habit: habit, rule: link?.rule(unticksWhenLogged: progress.unticksWhenLogged))
+                }
                 Button("Archive", systemImage: "archivebox") { archive(true, habit: habit) }
             } label: {
                 Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44)
@@ -119,23 +149,41 @@ struct GrowView: View {
         }
     }
 
-    private func isDone(_ habit: Habit, today: Date) -> Bool {
-        habit.isComplete(on: today, completions: completions, calendar: calendar)
+    private func completionLabel(_ name: String, done: Bool, detail: String?) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .foregroundStyle(FeltTheme.grow)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).foregroundStyle(FeltTheme.ink)
+                if let detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(FeltTheme.mutedInk)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: 44)
+        .contentShape(.rect)
     }
 
-    private func insertHabit() {
-        perform { try FeltStore.insert(Habit(name: name, symbol: symbol), in: context) }
+    @ViewBuilder
+    private func streakLabels(_ progress: HabitProgress) -> some View {
+        Label {
+            Text("Current: \(progress.currentStreak) \(progress.currentStreak == 1 ? "day" : "days")")
+        } icon: {
+            Image(systemName: "flame")
+                .foregroundStyle(FeltTheme.grow)
+        }
+        .accessibilityIdentifier("grow.currentStreak")
+        Text("Best: \(progress.bestStreak) \(progress.bestStreak == 1 ? "day" : "days")")
+            .accessibilityIdentifier("grow.bestStreak")
     }
 
     private var availableSuggestions: [HabitSuggestion] {
         let existing = Set(habits.map { StarterTrackingCatalogue.normalize($0.name) })
         return HabitSuggestion.starters.filter { !existing.contains(StarterTrackingCatalogue.normalize($0.name)) }
-    }
-
-    private func openHabitEditor(_ suggestion: HabitSuggestion? = nil) {
-        name = suggestion?.name ?? ""
-        symbol = suggestion?.symbol ?? "leaf"
-        showingHabitEditor = true
     }
 
     private func archive(_ archived: Bool, habit: Habit) {
@@ -148,8 +196,7 @@ struct GrowView: View {
     }
 }
 
-/// Suggestions prefill the ordinary daily habit editor. Choosing a suggestion
-/// leaves existing habits and their completion history alone.
+/// Suggestions prefill new daily goals without changing existing history.
 struct HabitSuggestion: Identifiable {
     let name: String
     let symbol: String

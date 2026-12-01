@@ -8,7 +8,7 @@ enum DashboardCard: String, CaseIterable, Identifiable {
         switch self {
         case .summary: "Daily summary"
         case .journal: "Recent journal entries"
-        case .habits: "Daily habits"
+        case .habits: "Daily goals"
         }
     }
 }

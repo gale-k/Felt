@@ -10,7 +10,7 @@ struct FeltBackupTests {
         let context = source.mainContext
         let created = Date(timeIntervalSince1970: 1_700_000_000)
         let habit = Habit(name: "Read a page", symbol: "book", createdAt: created)
-        try FeltStore.insert(habit, in: context)
+        try FeltStore.insert(habit, logRule: .anyEntry, in: context)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(identifier: "Pacific/Auckland"))
         try FeltStore.toggleCompletion(for: habit, on: created, in: context, calendar: calendar)
@@ -43,6 +43,7 @@ struct FeltBackupTests {
         #expect(result.entries.first?.modifiedAt == entry.modifiedAt)
         #expect(result.completions.first?.dayKey == HabitCompletion.dayKey(for: created, calendar: calendar))
         #expect(result.habits.first?.id == habit.id && result.habits.first?.isArchived == true)
+        #expect(result.habits.first?.logRule == .anyEntry)
         #expect(result.library == archive.library)
     }
 
@@ -63,6 +64,82 @@ struct FeltBackupTests {
         let snapshot = try FeltStore.makeBackup(in: target.mainContext)
         #expect(Set(snapshot.entries.map(\.content.entryID)) == [original.id, missing.id])
         #expect(snapshot.library.templates.first?.name == "Local template")
+    }
+
+    @Test func backupRestoresAnUntickRuleAndItsManualCheck() throws {
+        let source = try seededStore()
+        let activity = try FeltStore.saveDefinition(.init(kind: .activity, name: "Fixture activity"), in: source.mainContext)
+        let created = Date(timeIntervalSince1970: 1_700_000_000)
+        let habit = Habit(name: "Avoid an activity", createdAt: created)
+        try FeltStore.insert(habit, logRule: .untickWhenLogged([activity.id]), in: source.mainContext)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        try FeltStore.toggleCompletion(for: habit, on: created, in: source.mainContext, calendar: calendar)
+        try FeltStore.saveEntry(.init(occurredAt: created, timeZoneIdentifier: "UTC",
+                                     activities: [activity.activityObservation()]), in: source.mainContext)
+
+        let backup = try FeltStore.makeBackup(in: source.mainContext)
+        let file = try FeltBackupFile(backup: backup, password: nil)
+        let bytes = try JSONEncoder().encode(file)
+        let decoded = try FeltBackupFile.decode(bytes).open(password: nil)
+        let target = try seededStore()
+        let result = try FeltStore.restoreBackup(decoded, in: target.mainContext)
+        #expect(result.habits == 1 && result.completions == 1 && result.entries == 1)
+
+        // Keep the manual record so corrections to the activity log can reveal it again.
+        let restored = try FeltStore.makeBackup(in: target.mainContext)
+        let restoredHabit = try #require(restored.habits.first)
+        #expect(restoredHabit.id == habit.id)
+        #expect(restoredHabit.logRule == nil)
+        #expect(restoredHabit.untickLogItemIDs == [activity.id])
+        #expect(restored.completions.first?.habitID == habit.id)
+        #expect(restored.entries.first?.content.activities.map(\.id) == [activity.id])
+    }
+
+    @Test func restoredRecordsKeepExplicitRecoveryIntentAcrossReopen() throws {
+        let source = try seededStore()
+        let entry = try FeltStore.saveEntry(.init(note: "Recovered journal note"), in: source.mainContext)
+        let habit = Habit(name: "Walk")
+        try FeltStore.insert(habit, in: source.mainContext)
+        try FeltStore.toggleCompletion(for: habit, on: .now, in: source.mainContext)
+        let archive = try FeltStore.makeBackup(in: source.mainContext)
+        let completion = try #require(archive.completions.first)
+        let name = FeltCloudRecord.key("entry", entry.id)
+        let expected = Set([name, FeltCloudRecord.key("habit", habit.id),
+                            FeltCloudRecord.key("completion", habit.id, completion.dayKey)])
+        let previous = try #require(FeltCloudRecord.snapshots(archive)[name])
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "journal.store")
+
+        do {
+            let destination = try FeltStore.makeContainer(storeURL: url)
+            let context = destination.mainContext
+            try FeltStore.seedDefinitions(in: context)
+            _ = try FeltStore.restoreBackup(archive, in: context)
+            _ = try FeltStore.restoreBackup(archive, in: context)
+            let intents = try context.fetch(FetchDescriptor<FeltCloudRestoreIntent>())
+            #expect(Set(intents.map(\.recordName)) == expected && intents.count == expected.count)
+            let intent = try #require(intents.first { $0.recordName == name })
+            #expect(FeltCloudChange.direction(local: previous.digest, localDate: previous.record.editedAt,
+                                             remote: FeltCloudChange.deleted, remoteDate: nil,
+                                             common: nil, starter: nil) == .download)
+            #expect(intent.direction(againstDeletionTag: "old-deletion") == .upload)
+            try FeltStore.commit(in: context, notifiesObservers: false) {
+                intent.beginReconciliation(deletionTag: "old-deletion")
+            }
+        }
+
+        let reopened = try FeltStore.makeContainer(storeURL: url)
+        let intents = try reopened.mainContext.fetch(FetchDescriptor<FeltCloudRestoreIntent>())
+        let reopenedIntent = try #require(intents.first { $0.recordName == name })
+        #expect(reopenedIntent.direction(againstDeletionTag: "old-deletion") == .upload)
+        #expect(reopenedIntent.direction(againstDeletionTag: "new-deletion") == .download)
+        let restored = try FeltStore.makeBackup(in: reopened.mainContext)
+        let wireRecords = try FeltCloudRecord.snapshots(restored)
+        #expect(wireRecords[name]?.digest == previous.digest)
+        #expect(wireRecords.keys.sorted() == (try FeltCloudRecord.snapshots(archive)).keys.sorted())
     }
 
     @Test func invalidBackupLeavesTheStoreIntact() throws {

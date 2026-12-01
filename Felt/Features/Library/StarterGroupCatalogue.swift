@@ -4,6 +4,8 @@ import SwiftUI
 /// Suggested groups are a preview until the chosen items are committed.
 struct StarterGroupCatalogue: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.sensitivePolicy) private var privacy
+    @Environment(PrivateJournalAccess.self) private var privateAccess
     @Query private var groups: [TrackingGroup]
     @Query private var definitions: [TrackingDefinition]
     @Query private var bindings: [TrackingCatalogueBinding]
@@ -57,7 +59,8 @@ struct StarterGroupCatalogue: View {
 
     private func row(_ preset: StarterTrackingCatalogue.Group, library: TrackingCatalogueLibrary) -> some View {
         let items = StarterTrackingCatalogue.items(in: preset)
-        let enabled = items.filter { library.isEnabled($0, in: preset) }.count
+        let enabled = library.canShowSelections(in: preset, privacy: privacy, unlocked: privateAccess.isUnlocked)
+            ? items.filter { library.isEnabled($0, in: preset) }.count : 0
         return VStack(alignment: .leading, spacing: 8) {
             Label(preset.name, systemImage: preset.icon)
                 .font(.headline)
@@ -96,9 +99,7 @@ private struct StarterGroupDetail: View {
     private var items: [StarterTrackingCatalogue.Item] { StarterTrackingCatalogue.items(in: preset) }
 
     private var canShow: Bool {
-        guard !privateAccess.isUnlocked else { return true }
-        if let group = library.group(for: preset) { return !privacy.isSensitive(groupID: group.id) }
-        return preset.sensitiveByDefault != true
+        library.canShowSelections(in: preset, privacy: privacy, unlocked: privateAccess.isUnlocked)
     }
 
     var body: some View {

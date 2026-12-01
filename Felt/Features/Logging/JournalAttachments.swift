@@ -7,8 +7,8 @@ import UniformTypeIdentifiers
 struct JournalAttachments: View {
     @Binding var items: [JournalAttachment]?
     @Binding var recording: Bool
+    @Binding var photo: PhotosPickerItem?
     var previewsRequireUnlock = false
-    @State private var photo: PhotosPickerItem?
     @State private var importing = false
     @State private var authorising = false
     @State private var recorder: AVAudioRecorder?
@@ -35,6 +35,7 @@ struct JournalAttachments: View {
                 .disabled(authorising)
             }
             .buttonStyle(.borderless)
+            if photo != nil { ProgressView("Adding photo…") }
             JournalAttachmentRows(items: items ?? [], previewsRequireUnlock: previewsRequireUnlock) { id in
                 items?.removeAll { $0.id == id }
             }
@@ -47,19 +48,6 @@ struct JournalAttachments: View {
                 self.error = error.localizedDescription
             }
         }
-        .task(id: photo) {
-            guard let selected = photo else { return }
-            do {
-                guard let data = try await selected.loadTransferable(type: Data.self) else {
-                    throw JournalAttachment.Failure.invalidImage
-                }
-                guard !Task.isCancelled else { return }
-                try append(JournalAttachment.photo(data))
-            } catch {
-                if !Task.isCancelled { self.error = error.localizedDescription }
-            }
-            if photo == selected { photo = nil }
-        }
         .onDisappear { stopRecording() }
         .alert("Attachment couldn’t be added", isPresented: Binding(
             get: { error != nil }, set: { if !$0 { error = nil } }
@@ -71,11 +59,7 @@ struct JournalAttachments: View {
     }
 
     private func append(_ item: JournalAttachment) throws {
-        let existing = items ?? []
-        guard existing.reduce(0, { $0 + $1.data.count }) + item.data.count <= JournalAttachment.byteLimit else {
-            throw JournalAttachment.Failure.tooLarge
-        }
-        items = existing + [item]
+        items = try item.appended(to: items)
     }
 
     @MainActor

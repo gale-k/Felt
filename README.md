@@ -2,7 +2,11 @@
 
 **Life, as it feels.**
 
-Felt is a private, offline SwiftUI journal and wellbeing tracker for iPhone, iPad and Mac. Log a mood in a few taps, keep a note on its own, or add emotions, activities and measurements. Lately holds your journal and its history. Trace looks back over recorded mood, and Grow holds daily habits.
+Felt is a private, offline SwiftUI journal and wellbeing tracker for iPhone, iPad and Mac. Log a mood in a few taps, keep a note on its own, or add emotions, activities and measurements. Lately holds your journal and its history. Trace looks back over recorded mood, and Grow tracks daily goal streaks.
+
+In **Grow → New goal**, you can check off a goal yourself or link it to any journal entry or selected log items. Matching entries count once per day from the day the goal started. Grow shows your current and best streak, and Today shows how many goals you’ve completed.
+
+For a goal like **No smoking**, select the relevant log item and turn on **Untick if logged**. Check off the goal yourself. Saving any selected item clears that day’s checkmark until you remove the matching item from the log.
 
 ## Getting started
 
