@@ -1,0 +1,243 @@
+import Foundation
+import SwiftData
+
+/// A portable snapshot uses the same values as the live models. SwiftData
+/// files and their write-ahead logs stay local to the device.
+struct FeltBackup: Codable {
+    var version = 1
+    let createdAt: Date
+    let entries: [Entry]
+    let habits: [SavedHabit]
+    let completions: [Completion]
+    let library: Library
+
+    struct Entry: Codable {
+        let content: EntryContent
+        let createdAt: Date
+        let modifiedAt: Date
+    }
+
+    struct SavedHabit: Codable {
+        let id: UUID
+        let name: String
+        let symbol: String
+        let createdAt: Date
+        let modifiedAt: Date
+        let isArchived: Bool
+    }
+
+    struct Completion: Codable {
+        let id: UUID
+        let habitID: UUID
+        let dayKey: String
+        let completedAt: Date
+        let createdAt: Date
+    }
+
+    struct Library: Codable, Equatable {
+        var definitions: [Definition]
+        var groups: [Group]
+        var bindings: [Binding]
+        var memberships: [Placement]
+        var exclusions: [Placement]
+        var sensitiveGroups: [Privacy]
+        var templates: [Template]
+        var emotions: SelectionConfiguration
+        var activities: SelectionConfiguration
+
+        struct Definition: Codable, Equatable {
+            let id: UUID
+            let content: DefinitionContent
+        }
+
+        struct Group: Codable, Equatable {
+            let id: UUID
+            let kind: TrackingKind
+            let content: TrackingGroupContent
+        }
+
+        struct Binding: Codable, Equatable {
+            let key: String
+            let target: UUID
+        }
+
+        struct Placement: Codable, Equatable {
+            let definition: UUID
+            let group: UUID
+        }
+
+        struct Privacy: Codable, Equatable {
+            let group: UUID
+            let isSensitive: Bool
+            let concealsLogging: Bool
+        }
+
+        struct Template: Codable, Equatable {
+            let name: String
+            let text: String
+        }
+    }
+}
+
+enum FeltBackupError: LocalizedError {
+    case unrecognized, unsupportedVersion, invalidRecords, passwordRequired, wrongPassword, keyDerivation
+
+    var errorDescription: String? {
+        switch self {
+        case .unrecognized: "Felt couldn’t read this backup file."
+        case .unsupportedVersion: "This backup uses a different format version. Update Felt and try again."
+        case .invalidRecords: "The backup contains invalid or duplicate records."
+        case .passwordRequired: "Enter the password for this backup."
+        case .wrongPassword: "The password is incorrect or the backup was damaged."
+        case .keyDerivation: "Felt couldn’t prepare the encryption key."
+        }
+    }
+}
+
+extension FeltStore {
+    struct BackupRestoreResult {
+        var entries = 0
+        var habits = 0
+        var completions = 0
+        var restoredLibrary = false
+    }
+
+    static func makeBackup(in context: ModelContext) throws -> FeltBackup {
+        let policy = try SensitiveJournalPolicy.load(in: context)
+        let entries = try context.fetch(FetchDescriptor<JournalEntry>(sortBy: [SortDescriptor(\.occurredAt)])).map { entry in
+            guard entry.historyIsReadable else { throw FeltStoreError.unreadableHistory }
+            var content = entry.content
+            // Carry the privacy decision even if a later restore uses a different library.
+            if policy.containsSensitiveContent(content) { content.isPrivate = true }
+            return FeltBackup.Entry(content: content, createdAt: entry.createdAt, modifiedAt: entry.modifiedAt)
+        }
+        let habits = try context.fetch(FetchDescriptor<Habit>()).map {
+            FeltBackup.SavedHabit(id: $0.id, name: $0.name, symbol: $0.symbol, createdAt: $0.createdAt,
+                                  modifiedAt: $0.modifiedAt, isArchived: $0.isArchived)
+        }
+        let completions = try context.fetch(FetchDescriptor<HabitCompletion>()).map {
+            FeltBackup.Completion(id: $0.id, habitID: $0.habitID, dayKey: $0.dayKey,
+                                  completedAt: $0.completedAt, createdAt: $0.createdAt)
+        }
+        return try FeltBackup(createdAt: .now, entries: entries, habits: habits, completions: completions,
+                              library: backupLibrary(in: context))
+    }
+
+    /// The starter library can be replaced if it is still pristine. An
+    /// established journal merges missing records and keeps its own library.
+    static func restoreBackup(_ backup: FeltBackup, in context: ModelContext) throws -> BackupRestoreResult {
+        try validateBackup(backup)
+        let entries = try context.fetch(FetchDescriptor<JournalEntry>())
+        let habits = try context.fetch(FetchDescriptor<Habit>())
+        let completions = try context.fetch(FetchDescriptor<HabitCompletion>())
+        var restoreLibrary = false
+        if entries.isEmpty && habits.isEmpty && completions.isEmpty {
+            let starter = try makeContainer(inMemory: true)
+            try seedDefinitions(in: starter.mainContext)
+            restoreLibrary = try backupLibrary(in: context) == backupLibrary(in: starter.mainContext)
+        }
+
+        return try commit(in: context) {
+            var result = BackupRestoreResult(restoredLibrary: restoreLibrary)
+            if restoreLibrary { try replaceStarterLibrary(with: backup.library, in: context) }
+
+            let entryIDs = Set(entries.map(\.id))
+            for entry in backup.entries where !entryIDs.contains(entry.content.entryID) {
+                context.insert(try JournalEntry(restoring: entry.content, createdAt: entry.createdAt, modifiedAt: entry.modifiedAt))
+                result.entries += 1
+            }
+            var habitIDs = Set(habits.map(\.id))
+            for habit in backup.habits where habitIDs.insert(habit.id).inserted {
+                context.insert(Habit(name: habit.name, symbol: habit.symbol, createdAt: habit.createdAt,
+                                     id: habit.id, modifiedAt: habit.modifiedAt, isArchived: habit.isArchived))
+                result.habits += 1
+            }
+
+            // One completion per civil day also avoids duplicates when two
+            // installations tracked the same habit before a merge.
+            let completionIDs = Set(completions.map(\.id))
+            var days = Dictionary(grouping: completions, by: \.habitID).mapValues { Set($0.map(\.dayKey)) }
+            for row in backup.completions where habitIDs.contains(row.habitID) && !completionIDs.contains(row.id) {
+                if days[row.habitID, default: []].insert(row.dayKey).inserted {
+                    context.insert(HabitCompletion(id: row.id, habitID: row.habitID, dayKey: row.dayKey,
+                                                   completedAt: row.completedAt, createdAt: row.createdAt))
+                    result.completions += 1
+                }
+            }
+            try SensitiveJournalPolicy.load(in: context).sealExistingEntries(in: context)
+            return result
+        }
+    }
+
+    static func validateBackup(_ backup: FeltBackup) throws {
+        guard backup.version == 1 else { throw FeltBackupError.unsupportedVersion }
+        func unique<Key: Hashable>(_ keys: [Key]) -> Bool { Set(keys).count == keys.count }
+        let library = backup.library
+        guard unique(backup.entries.map(\.content.entryID)), unique(backup.habits.map(\.id)),
+              unique(backup.completions.map(\.id)), unique(library.definitions.map(\.id)),
+              unique(library.groups.map(\.id)), unique(library.bindings.map(\.key)),
+              unique(library.sensitiveGroups.map(\.group)),
+              library.definitions.allSatisfy({ $0.content.kind != .measurement || $0.content.measurement.isValid }) else {
+            throw FeltBackupError.invalidRecords
+        }
+        for entry in backup.entries { try validate(entry.content) }
+    }
+
+    private static func backupLibrary(in context: ModelContext) throws -> FeltBackup.Library {
+        let preferences = try context.fetch(FetchDescriptor<TrackingPreferences>()).first
+        let definitions = try context.fetch(FetchDescriptor<TrackingDefinition>())
+            .sorted { $0.id.uuidString < $1.id.uuidString }
+            .map { FeltBackup.Library.Definition(id: $0.id, content: $0.content) }
+        let groups = try context.fetch(FetchDescriptor<TrackingGroup>())
+            .sorted { $0.id.uuidString < $1.id.uuidString }
+            .map { FeltBackup.Library.Group(id: $0.id, kind: $0.kind, content: $0.content) }
+        let bindings = try context.fetch(FetchDescriptor<TrackingCatalogueBinding>(sortBy: [SortDescriptor(\.key)]))
+            .map { FeltBackup.Library.Binding(key: $0.key, target: $0.targetID) }
+        let memberships = try context.fetch(FetchDescriptor<ActivityGroupMembership>())
+            .map { FeltBackup.Library.Placement(definition: $0.definitionID, group: $0.groupID) }
+        let exclusions = try context.fetch(FetchDescriptor<ActivityGroupExclusion>())
+            .map { FeltBackup.Library.Placement(definition: $0.definitionID, group: $0.groupID) }
+        let sensitive = try context.fetch(FetchDescriptor<SensitiveGroupPreference>())
+            .sorted { $0.groupID.uuidString < $1.groupID.uuidString }
+            .map { FeltBackup.Library.Privacy(group: $0.groupID, isSensitive: $0.isSensitive, concealsLogging: $0.concealsLogging) }
+        let templates = try context.fetch(FetchDescriptor<JournalWritingTemplate>(sortBy: [SortDescriptor(\.name), SortDescriptor(\.text)]))
+            .map { FeltBackup.Library.Template(name: $0.name, text: $0.text) }
+        // Canonical order makes the pristine check independent of fetch order.
+        let byPlacement: (FeltBackup.Library.Placement, FeltBackup.Library.Placement) -> Bool = {
+            ($0.group.uuidString, $0.definition.uuidString) < ($1.group.uuidString, $1.definition.uuidString)
+        }
+        return .init(definitions: definitions, groups: groups, bindings: bindings,
+                     memberships: memberships.sorted(by: byPlacement), exclusions: exclusions.sorted(by: byPlacement),
+                     sensitiveGroups: sensitive, templates: templates,
+                     emotions: preferences?.configuration(for: .emotion) ?? .defaults(for: .emotion),
+                     activities: preferences?.configuration(for: .activity) ?? .defaults(for: .activity))
+    }
+
+    private static func replaceStarterLibrary(with library: FeltBackup.Library, in context: ModelContext) throws {
+        // This runs only after comparing against the complete current starter
+        // library. The surrounding transaction rolls back every change on error.
+        func remove<Model: PersistentModel>(_: Model.Type) throws {
+            for row in try context.fetch(FetchDescriptor<Model>()) { context.delete(row) }
+        }
+        try remove(TrackingDefinition.self)
+        try remove(TrackingGroup.self)
+        try remove(TrackingCatalogueBinding.self)
+        try remove(ActivityGroupMembership.self)
+        try remove(ActivityGroupExclusion.self)
+        try remove(SensitiveGroupPreference.self)
+        try remove(JournalWritingTemplate.self)
+        for row in library.definitions { context.insert(TrackingDefinition(id: row.id, content: row.content)) }
+        for row in library.groups { context.insert(TrackingGroup(id: row.id, kind: row.kind, content: row.content)) }
+        for row in library.bindings { context.insert(TrackingCatalogueBinding(key: row.key, targetID: row.target)) }
+        for row in library.memberships { context.insert(ActivityGroupMembership(definitionID: row.definition, groupID: row.group)) }
+        for row in library.exclusions { context.insert(ActivityGroupExclusion(definitionID: row.definition, groupID: row.group)) }
+        for row in library.sensitiveGroups {
+            context.insert(SensitiveGroupPreference(groupID: row.group, isSensitive: row.isSensitive, concealsLogging: row.concealsLogging))
+        }
+        for row in library.templates { context.insert(JournalWritingTemplate(name: row.name, text: row.text)) }
+        if let preferences = try context.fetch(FetchDescriptor<TrackingPreferences>()).first {
+            preferences.apply(library.emotions, for: .emotion)
+            preferences.apply(library.activities, for: .activity)
+        }
+    }
+}

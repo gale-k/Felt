@@ -147,6 +147,31 @@ final class FeltUITests: XCTestCase {
     }
 
     @MainActor
+    func testICloudBackupOpensTheSystemSavePicker() {
+        let app = launchWithEmptyJournal()
+        activate(element("navigation.settings", in: app))
+        let settings = element("settings.backup", in: app)
+        reveal(settings, in: app)
+        activate(settings)
+        let save = element("backup.save", in: app)
+        XCTAssertTrue(save.waitForExistence(timeout: 8))
+        XCTAssertFalse(save.isEnabled)
+        // Exercise the default password-protected path through to Files.
+        for label in ["Backup password", "Confirm password"] {
+            let field = app.secureTextFields[label].firstMatch
+            activate(field)
+            field.typeText("test archive password")
+        }
+        XCTAssertTrue(save.isEnabled)
+        activate(save)
+        let picker = app.buttons["Save"].firstMatch
+        if !picker.waitForExistence(timeout: 8) {
+            attachScreen("Backup save picker")
+            XCTFail(app.debugDescription)
+        }
+    }
+
+    @MainActor
     func testSelectionStylesAreIndependentlyConfigurable() {
         let app = launchWithEmptyJournal(arguments: ["-felt.appearance", "dark"])
         activate(element("navigation.settings", in: app))

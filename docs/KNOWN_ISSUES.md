@@ -3,7 +3,7 @@
 - The initial journal uses plain text and preserves a single automatically saved new-entry draft per device. Edits to saved entries require Save. The composer includes editable notes, built-in and custom templates, local attachments, a day calendar and filtered On this day memories. Rich text, a gallery and reusable important days are later work.
 - Grow begins with manually completed daily habits. Advanced schedules, activity-linked completion, goals, achievements and reminders are later work.
 - Trace includes local mood trends, activity comparisons, measurement associations and a public summary. Advanced charts and historical reviews are later work.
-- Private journal views use device authentication. Apple Health access is implemented for Sexual Activity. Backup and restore, Watch, widgets, Shortcuts and third-party journal imports are planned.
+- Private journal views use device authentication. Apple Health access is implemented for Sexual Activity. Manual backup and restore use iCloud Drive or another system-selected folder. Automatic backups, Watch, widgets, Shortcuts and third-party journal imports are planned.
 - Physical-device HealthKit permission and deduplication still require a signed profile that includes the capability. Validate Daylio import against documentation or an actual export before defining its parser.
 
 ## Provisioning for later capabilities

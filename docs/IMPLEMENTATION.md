@@ -13,7 +13,7 @@
 | Grow | Partially implemented | Create, archive and restore daily habits, start a suggested habit, complete or undo today's completion, and see daily progress. Advanced scheduling, linked completion, goals, achievements and reminders are open. |
 | Trace | Partially implemented | Date ranges, daily mood, weighting modes, activity counts, measurements, same-entry mood associations and a filtered shared summary. Period comparisons, richer visuals and reviews are open. |
 | Apple ecosystem and synchronisation | Partially implemented | Optional HealthKit Sexual Activity needs capable signing. iCloud Sync, Watch, widgets, App Intents and Shortcuts are open. |
-| Security and data portability | Partially implemented | Device authentication for sensitive entries, scene covering, and one privacy policy for sharing, memories and CSV. Backup and restore, full app lock, third-party imports and storage management are open. |
+| Security and data portability | Partially implemented | Device authentication for sensitive entries, scene covering, and one privacy policy for sharing, memories and CSV. Versioned backups support optional password encryption, previews and merge restoration. Automatic backups, retention, full app lock, third-party imports and storage management are open. See [Backup and restore](BACKUP.md). |
 | Refinement | Partially implemented | System, light and dark appearance, expressive, line and emoji mood styles, scalable layouts and a core test suite. Further platform adaptation, accessibility audits and reliability testing are open. |
 
 See [known issues](KNOWN_ISSUES.md) and [local testing](TESTING.md).

@@ -26,7 +26,7 @@ Date and time, tags, favourites, pins and an optional important-day label are av
 
 ## Upgrading an existing library
 
-Starter updates run once per revision. The grouped preset retains original IDs and moves only activity definitions that still match their stock values. It keeps existing custom groups, customised assignments, appearance preferences, archived groups and explicit group reordering. Existing observations keep their recorded labels, icons, colours, notes and activity group names. Entry data and preferences use local storage.
+Starter updates run once per revision. The grouped preset retains original IDs and moves only activity definitions that still match their stock values. It keeps existing custom groups, customised assignments, appearance preferences, archived groups and explicit group reordering. Existing observations keep their recorded labels, icons, colours, notes and activity group names. Entry data and preferences use local storage, with [manual iCloud Drive backups](BACKUP.md) available in Settings.
 
 The stock **Travel and places** and **Environment** sections give way to **Places**, **Travel** and **Weather**. Home is under Places. Travelling, Holiday and Public transport are under Travel. Work and University are available through Productivity and their dedicated suggested groups. An older stock University duplicate is archived for future logging, and its past observations remain in the journal.
 

@@ -10,6 +10,8 @@ Open `Felt.xcodeproj` and select the shared **Felt** scheme. Choose an iPhone or
 
 The app begins with a starter tracking library and an empty journal. Use **Add Group** in the logger to browse 28 activity groups and enable the suggestions you want. Use Settings to edit definitions, create writing templates, choose a mood icon style and configure Today. Emotions and activities appear in one searchable composer, with independent icon tile, circle tile or pill preferences. Edit an existing check-in directly from Today. Changing a definition leaves already recorded observations readable with their historical details.
 
+Use **Settings → iCloud Backup** to save a restorable copy of your journal to iCloud Drive. Backups include attachments and habit history, with optional password encryption. [Backup and restore guide](docs/BACKUP.md)
+
 For iPhone installation, use Xcode automatic development signing for `com.galek.felt` with a team and development profile that include the phone. See the local [verification procedures](docs/TESTING.md).
 
 ## Project notes

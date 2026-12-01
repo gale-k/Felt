@@ -12,11 +12,14 @@ final class Habit {
     private(set) var modifiedAt: Date = Date.now
     private(set) var isArchived = false
 
-    init(name: String, symbol: String = "leaf", createdAt: Date = .now) {
+    init(name: String, symbol: String = "leaf", createdAt: Date = .now, id: UUID = UUID(),
+         modifiedAt: Date? = nil, isArchived: Bool = false) {
+        self.id = id
         self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         self.symbol = symbol
         self.createdAt = createdAt
-        modifiedAt = createdAt
+        self.modifiedAt = modifiedAt ?? createdAt
+        self.isArchived = isArchived
     }
 
     func isScheduled(on date: Date, calendar: Calendar = .current) -> Bool {
@@ -46,6 +49,15 @@ final class HabitCompletion {
         self.habitID = habitID
         dayKey = Self.dayKey(for: day, calendar: calendar)
         completedAt = day
+    }
+
+    /// Keep the backed-up civil day without recalculating it in the restoring device's time zone.
+    init(id: UUID, habitID: UUID, dayKey: String, completedAt: Date, createdAt: Date) {
+        self.id = id
+        self.habitID = habitID
+        self.dayKey = dayKey
+        self.completedAt = completedAt
+        self.createdAt = createdAt
     }
 
     /// Preserve the recorded civil date across DST and device time-zone changes.

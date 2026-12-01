@@ -114,6 +114,19 @@ final class JournalEntry {
         self.id = id
     }
 
+    /// A restore uses the original audit dates instead of treating old entries as new edits.
+    convenience init(restoring content: EntryContent, createdAt: Date, modifiedAt: Date) throws {
+        self.init(id: content.entryID)
+        try applyRestored(content, createdAt: createdAt, modifiedAt: modifiedAt)
+    }
+
+    /// Keep the original edit timestamp when applying a version from another device.
+    func applyRestored(_ content: EntryContent, createdAt: Date, modifiedAt: Date) throws {
+        try apply(content)
+        self.createdAt = createdAt
+        self.modifiedAt = modifiedAt
+    }
+
     func apply(_ content: EntryContent) throws {
         let snapshot = EntryHistory(
             tags: content.tags, mood: content.mood, emotions: content.emotions,

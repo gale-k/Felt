@@ -79,6 +79,14 @@ struct FeltSettings: View {
                 } footer: {
                     Text("Life, as it feels.")
                 }
+                Section("Data") {
+                    NavigationLink {
+                        FeltBackupSettings()
+                    } label: {
+                        Label("iCloud Backup", systemImage: "icloud")
+                    }
+                    .accessibilityIdentifier("settings.backup")
+                }
                 Section("Privacy") {
                     PrivateAccessButton()
                     #if os(iOS)

@@ -470,7 +470,8 @@ enum FeltStore {
         }
     }
 
-    private static func validate(_ content: EntryContent) throws {
+    /// Check entry invariants for both ordinary edits and backup restoration.
+    static func validate(_ content: EntryContent) throws {
         guard content.hasContent else { throw FeltStoreError.emptyEntry }
         let attachmentBytes = content.attachments?.reduce(0) { $0 + $1.data.count } ?? 0
         guard attachmentBytes <= JournalAttachment.byteLimit else { throw JournalAttachment.Failure.tooLarge }

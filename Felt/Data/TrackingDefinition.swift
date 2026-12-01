@@ -72,7 +72,7 @@ struct MeasurementConfiguration: Codable, Equatable {
 }
 
 /// Forms work on a copy so abandoned edits never change a persistent definition.
-struct DefinitionContent {
+struct DefinitionContent: Codable, Equatable {
     var kind: TrackingKind
     var name = ""
     var icon = ""
