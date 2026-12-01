@@ -221,7 +221,8 @@
 				"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = Felt;
+				/* Match the in-app wordmark on the Home Screen. */
+				INFOPLIST_KEY_CFBundleDisplayName = "felt.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Unlock private journal records in Felt.";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "View recent Sexual Activity records from Apple Health when you choose to read them.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Save a Sexual Activity record to Apple Health when you send a saved Sex activity.";
@@ -254,7 +255,7 @@
 				"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = Felt;
+				INFOPLIST_KEY_CFBundleDisplayName = "felt.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Unlock private journal records in Felt.";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "View recent Sexual Activity records from Apple Health when you choose to read them.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Save a Sexual Activity record to Apple Health when you send a saved Sex activity.";
