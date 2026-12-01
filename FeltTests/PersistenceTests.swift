@@ -133,6 +133,16 @@ struct PersistenceTests {
         #expect(try context.fetchCount(FetchDescriptor<JournalEntry>()) == 0)
     }
 
+    @Test func measurementStepperClampingHonoursEachOptionalBound() {
+        let lowerOnly = MeasurementConfiguration(min: 0)
+        #expect(lowerOnly.clamped(-1) == 0 && lowerOnly.clamped(4) == 4)
+        let upperOnly = MeasurementConfiguration(max: 10)
+        #expect(upperOnly.clamped(11) == 10 && upperOnly.clamped(-4) == -4)
+        let both = MeasurementConfiguration(min: 0, max: 10)
+        #expect(both.clamped(-1) == 0 && both.clamped(11) == 10 && both.clamped(4) == 4)
+        #expect(MeasurementConfiguration().clamped(-4) == -4)
+    }
+
     @Test func rejectsOutOfRangeObservationsAndRetainsNilForUntrackedMeasurements() throws {
         let container = try FeltStore.makeContainer(inMemory: true)
         let context = container.mainContext

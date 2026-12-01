@@ -122,7 +122,7 @@ struct MeasurementValueEditor: View {
         let current = value ?? configuration.min ?? configuration.max ?? 0
         let updated = current + (up ? configuration.step : -configuration.step)
         guard updated.isFinite else { return }
-        let bounded = min(configuration.max ?? updated, max(configuration.min ?? updated, updated))
+        let bounded = configuration.clamped(updated)
         input = bounded.formatted(format)
     }
 

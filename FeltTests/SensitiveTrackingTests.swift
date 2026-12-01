@@ -206,7 +206,7 @@ struct SensitiveTrackingTests {
             recorded.value = Double(score * 2)
             return EntryContent(mood: mood, activities: score > 1 ? [activity] : [], measurements: [recorded])
         }
-        let result = JournalAnalytics.moodCorrelation(measurement: measurement, in: pairs)
+        let result = JournalAnalytics.moodCorrelation(series: .init(measurement), in: pairs)
         #expect(result.count == 3)
         #expect(abs((result.coefficient ?? 0) - 1) < 0.0001)
         let grouped = JournalAnalytics.moodGroups(activityID: activity.id, in: pairs)

@@ -14,10 +14,10 @@ extension JournalAnalytics {
     }
 
     /// Pair values recorded on the same entry and the same measurement scale.
-    static func moodCorrelation(measurement: MeasurementObservation, in entries: [EntryContent]) -> (count: Int, coefficient: Double?) {
+    static func moodCorrelation(series: MeasurementSeriesKey, in entries: [EntryContent]) -> (count: Int, coefficient: Double?) {
         let pairs = entries.compactMap { entry -> (Double, Double)? in
             guard let score = entry.mood?.score,
-                  let value = entry.measurements.first(where: { $0.id == measurement.id && $0.configuration == measurement.configuration })?.value
+                  let value = entry.measurements.first(where: { MeasurementSeriesKey($0) == series })?.value
             else { return nil }
             return (value, Double(score))
         }
@@ -40,19 +40,22 @@ extension JournalAnalytics {
 
 struct MoodAssociations: View {
     private enum Metric: Hashable {
-        case activity(UUID), measurement(UUID)
+        case activity(UUID), measurement(JournalAnalytics.MeasurementSeriesKey)
     }
 
     @State private var metric: Metric?
     let entries: [EntryContent]
+    let measurements: [JournalAnalytics.MeasurementSeries]
 
     var body: some View {
         let activities = latest(entries.flatMap(\.activities)).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        let measurements = latest(entries.flatMap(\.measurements)).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let available = Set(activities.map { Metric.activity($0.id) } + measurements.map { Metric.measurement($0.id) })
+        let selection = Binding<Metric?>(get: { metric.flatMap { available.contains($0) ? $0 : nil } },
+                                         set: { metric = $0 })
         if entries.contains(where: { $0.mood != nil }) && (!activities.isEmpty || !measurements.isEmpty) {
             FeltCard {
                 FeltSectionTitle(title: "Mood associations")
-                Picker("Compare with mood", selection: $metric) {
+                Picker("Compare with mood", selection: selection) {
                     Text("Choose a record").tag(nil as Metric?)
                     Section("Activities") {
                         ForEach(activities) { value in
@@ -61,27 +64,25 @@ struct MoodAssociations: View {
                     }
                     Section("Measurements") {
                         ForEach(measurements) { value in
-                            Text(value.name).tag(Optional(Metric.measurement(value.id)))
+                            Text(value.label).tag(Optional(Metric.measurement(value.id)))
                         }
                     }
                 }
                 .pickerStyle(.menu)
                 .tint(FeltTheme.trace)
-                switch metric {
+                switch selection.wrappedValue {
                 case .activity(let id) where activities.contains(where: { $0.id == id }):
                     let comparison = JournalAnalytics.moodGroups(activityID: id, in: entries)
                     average("With activity", scores: comparison.with)
                     average("Without activity", scores: comparison.without)
                     footnote("Each average uses entries with a mood in this date range.")
                 case .measurement(let id):
-                    if let measurement = measurements.first(where: { $0.id == id }) {
-                        let result = JournalAnalytics.moodCorrelation(measurement: measurement, in: entries)
-                        if let coefficient = result.coefficient {
-                            LabeledContent("Correlation", value: coefficient.formatted(.number.precision(.fractionLength(2))))
-                            footnote("\(result.count) paired readings on the same scale. This describes an association.")
-                        } else {
-                            footnote("Correlation needs at least three paired readings with variation in both values.")
-                        }
+                    let result = JournalAnalytics.moodCorrelation(series: id, in: entries)
+                    if let coefficient = result.coefficient {
+                        LabeledContent("Correlation", value: coefficient.formatted(.number.precision(.fractionLength(2))))
+                        footnote("\(result.count) paired readings on the same scale. This describes an association.")
+                    } else {
+                        footnote("Correlation needs at least three paired readings with variation in both values.")
                     }
                 default:
                     EmptyView()

@@ -38,21 +38,22 @@ struct TraceView: View {
 
     var body: some View {
         let now = Date.now
-        let inPeriod = entries.filter { period.contains($0.occurredAt, now: now, calendar: calendar) }
-        let recorded = inPeriod.compactMap { entry -> EntryContent? in
-            let content = entry.content
-            return privacy.allows(content, on: .statistics, unlocked: privateAccess.isUnlocked,
-                                  readable: entry.historyIsReadable) ? content : nil
+        // Statistics and the text summary use the same projection and apply separate privacy rules.
+        let inPeriod = entries.lazy.filter { period.contains($0.occurredAt, now: now, calendar: calendar) }.map(\.preview)
+        let previews = Array(inPeriod)
+        let recorded = previews.compactMap { preview -> EntryContent? in
+            return privacy.allows(preview.content, on: .statistics, unlocked: privateAccess.isUnlocked,
+                                  readable: preview.isReadable) ? preview.content : nil
         }
-        let shareable = inPeriod.compactMap { entry -> EntryContent? in
-            let content = entry.content
-            return privacy.allows(content, on: .sharedReport, readable: entry.historyIsReadable) ? content : nil
+        let shareable = previews.compactMap { preview -> EntryContent? in
+            return privacy.allows(preview.content, on: .sharedReport, readable: preview.isReadable) ? preview.content : nil
         }
         let readings = recorded.compactMap { entry in
             entry.mood.map {
                 JournalAnalytics.MoodReading(id: entry.entryID, date: entry.occurredAt, score: $0.score)
             }
         }
+        let measurements = JournalAnalytics.measurementSeries(inNewestFirst: recorded)
         FeltPage {
             FeltHeading(title: "trace.", subtitle: "Every day leaves a trace.", accent: FeltTheme.trace)
             Picker("Date range", selection: $period) {
@@ -73,8 +74,8 @@ struct TraceView: View {
                 }
                 countsCard("Emotions", symbol: "heart", values: recorded.flatMap(\.emotions).map { ($0.id, $0.name) })
                 countsCard("Activities", symbol: "figure.walk", values: recorded.flatMap(\.activities).map { ($0.id, $0.name) })
-                measurementCard(recorded.flatMap(\.measurements))
-                MoodAssociations(entries: recorded)
+                measurementCard(measurements)
+                MoodAssociations(entries: recorded, measurements: measurements)
                 FeltCard {
                     Label("Journal", systemImage: "book").font(.headline)
                     LabeledContent("Entries", value: recorded.count.formatted())
@@ -190,32 +191,18 @@ struct TraceView: View {
         }
     }
 
-    private struct MeasurementSeries: Hashable {
-        let id: UUID
-        let name: String
-        let unit: String
-        let min: Double?
-        let max: Double?
-        let step: Double
-    }
-
     @ViewBuilder
-    private func measurementCard(_ observations: [MeasurementObservation]) -> some View {
-        if !observations.isEmpty {
-            // Different recorded scales and units stay separate even when they share a definition ID.
-            let groups = Dictionary(grouping: observations) {
-                MeasurementSeries(id: $0.id, name: $0.name, unit: $0.unit, min: $0.configuration.min,
-                                  max: $0.configuration.max, step: $0.configuration.step)
-            }
+    private func measurementCard(_ series: [JournalAnalytics.MeasurementSeries]) -> some View {
+        if !series.isEmpty {
             FeltCard {
                 Label("Measurements", systemImage: "gauge.with.dots.needle.50percent").font(.headline)
-                ForEach(groups.keys.sorted { ($0.name, $0.unit, $0.min ?? -.infinity) < ($1.name, $1.unit, $1.min ?? -.infinity) }, id: \.self) { key in
-                    let values = groups[key, default: []].map(\.value)
-                    if let average = JournalAnalytics.mean(values) {
+                ForEach(series) { item in
+                    if let average = JournalAnalytics.mean(item.values) {
                         let number = average.formatted(.number.precision(.fractionLength(0...2)))
+                        let unit = item.id.configuration.unit
                         VStack(alignment: .leading, spacing: 4) {
-                            LabeledContent(key.name, value: key.unit.isEmpty ? number : "\(number) \(key.unit)")
-                            Text("Average · \(values.count) readings")
+                            LabeledContent(item.label, value: unit.isEmpty ? number : "\(number) \(unit)")
+                            Text("Average · \(item.values.count) readings")
                                 .font(.caption)
                                 .foregroundStyle(FeltTheme.mutedInk)
                         }

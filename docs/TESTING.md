@@ -10,6 +10,10 @@ Use the shared Felt scheme and isolated DerivedData under `/private/tmp`. Comman
 
 The tracking tests cover v1 store migration, grouped starter upgrades, archive and rename, independent style preferences, runtime symbol availability, attachment storage and keeping historical observations when definitions are merged. The UI suite checks grouped multi-selection, alias search, removing selections from a collapsed group and saving the same draft, plus independent selection-style previews. It also checks Today’s direct Edit action and verifies that a measurement slider stays unset when opened and that a value entered precisely reaches the journal.
 
+Goal tests cover the current and best streak across date boundaries, duplicate logs, manual check-offs, private records, edits and deletions, and migration from a v5 journal. Backup and sync fixtures carry goal links. An iPhone simulator UI test creates a goal linked to Walking, logs that activity and checks the result in Grow and Today.
+
+Reliability fixtures cover a download interrupted by a local deletion, stale editor snapshots, previously hidden entries after catalogue changes, recovery intent through a reopen, older habit payloads, targeted sync version refreshes, and dated goal links after tracking item merges. The measurement tests cover renamed series, revised scales and optional bounds. A simulator test compares the locked catalogue label before and after enabling a sensitive item.
+
 ## Commands
 
 ```sh

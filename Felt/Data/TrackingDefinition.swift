@@ -50,7 +50,7 @@ enum MoodCategory: Int, Codable, CaseIterable, Identifiable {
 }
 
 /// The version in force when a value is recorded is copied into its observation.
-struct MeasurementConfiguration: Codable, Equatable {
+struct MeasurementConfiguration: Codable, Hashable {
     var min: Double?
     var max: Double?
     var step: Double = 1
@@ -68,6 +68,12 @@ struct MeasurementConfiguration: Codable, Equatable {
         if let min, value < min { return false }
         if let max, value > max { return false }
         return true
+    }
+
+    // An omitted limit leaves that side open without bypassing the other bound.
+    func clamped(_ value: Double) -> Double {
+        let lowerBounded = Swift.max(min ?? -.infinity, value)
+        return Swift.min(max ?? .infinity, lowerBounded)
     }
 }
 

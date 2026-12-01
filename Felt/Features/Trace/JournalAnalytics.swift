@@ -1,6 +1,44 @@
 import Foundation
 
 enum JournalAnalytics {
+    /// A rename keeps the same series. A change to the recorded scale creates another.
+    struct MeasurementSeriesKey: Hashable {
+        let definitionID: UUID
+        let configuration: MeasurementConfiguration
+
+        init(_ observation: MeasurementObservation) {
+            definitionID = observation.id
+            configuration = observation.configuration
+        }
+    }
+
+    struct MeasurementSeries: Identifiable {
+        let id: MeasurementSeriesKey
+        let name: String
+        let label: String
+        let values: [Double]
+    }
+
+    static func measurementSeries(inNewestFirst entries: [EntryContent]) -> [MeasurementSeries] {
+        let groups = Dictionary(grouping: entries.flatMap(\.measurements), by: MeasurementSeriesKey.init)
+        let byID = Dictionary(grouping: groups.keys, by: \.definitionID)
+        return groups.compactMap { key, observations -> MeasurementSeries? in
+            guard let name = observations.first?.name else { return nil }
+            let configuration = key.configuration
+            let format = FloatingPointFormatStyle<Double>.number.precision(.significantDigits(1...17))
+            let settings = [configuration.unit.isEmpty ? nil : configuration.unit,
+                            configuration.min.map { "min \($0.formatted(format))" },
+                            configuration.max.map { "max \($0.formatted(format))" },
+                            "step \(configuration.step.formatted(format))"].compactMap { $0 }
+            // Show the scale when the picker has more than one version of an item.
+            let label = byID[key.definitionID, default: []].count > 1 ? "\(name) (\(settings.joined(separator: ", ")))" : name
+            return .init(id: key, name: name, label: label, values: observations.map(\.value))
+        }.sorted {
+            let order = $0.label.localizedStandardCompare($1.label)
+            return order == .orderedSame ? $0.id.definitionID.uuidString < $1.id.definitionID.uuidString : order == .orderedAscending
+        }
+    }
+
     struct MoodReading: Identifiable, Equatable {
         let id: UUID
         let date: Date
