@@ -60,14 +60,47 @@ struct SensitiveTrackingTests {
         #expect(!exported.contains("Private title") && !exported.contains("Private free text"))
 
         let group = try #require(context.fetch(FetchDescriptor<TrackingGroup>()).first { $0.name == "Romance" })
-        try FeltStore.updateGroupPrivacy(group.id, sensitive: true, concealed: true, in: context)
+        try FeltStore.saveGroup(group.content, kind: .activity, editing: group,
+                                privacy: .init(sensitive: true, concealed: true), in: context)
         let concealed = try SensitiveJournalPolicy.load(in: context)
         #expect(concealed.hides(date, unlocked: true))
         #expect(!concealed.hides(date, unlocked: true, showConcealed: true))
-        try FeltStore.updateGroupPrivacy(group.id, sensitive: false, concealed: false, in: context)
+        try FeltStore.saveGroup(group.content, kind: .activity, editing: group,
+                                privacy: .init(sensitive: false, concealed: false), in: context)
         let unmarked = try SensitiveJournalPolicy.load(in: context)
         #expect(!unmarked.hides(date, unlocked: false))
         #expect(!unmarked.allows(entry.content, on: .export))
+    }
+
+    @Test func groupPrivacySealsHistoryOnlyWithAValidGroupSave() throws {
+        let container = try FeltStore.makeContainer(inMemory: true)
+        let context = container.mainContext
+        try FeltStore.saveGroup(.init(name: "Audit group"), kind: .activity, in: context)
+        try FeltStore.saveGroup(.init(name: "Occupied name"), kind: .activity, in: context)
+        let group = try #require(context.fetch(FetchDescriptor<TrackingGroup>()).first { $0.name == "Audit group" })
+        let item = try FeltStore.saveDefinition(.init(kind: .activity, name: "Audit item", group: group.name), in: context)
+        let entry = try FeltStore.saveEntry(.init(activities: [item.activityObservation()]), in: context)
+        let formerItem = try FeltStore.saveDefinition(.init(kind: .activity, name: "Moved item", group: group.name), in: context)
+        let historicalEntry = try FeltStore.saveEntry(.init(activities: [formerItem.activityObservation()]), in: context)
+        var moved = formerItem.content
+        moved.group = "Occupied name"
+        try FeltStore.saveDefinition(moved, editing: formerItem, in: context)
+
+        var edited = group.content
+        edited.name = "Occupied name"
+        let privacy = TrackingGroupPrivacy(sensitive: true, concealed: true)
+        #expect(throws: FeltStoreError.duplicateGroup) {
+            try FeltStore.saveGroup(edited, kind: .activity, editing: group, privacy: privacy, in: context)
+        }
+        let publicPolicy = try SensitiveJournalPolicy.load(in: context)
+        #expect(!publicPolicy.isSensitive(groupID: group.id) && entry.content.isPrivate != true)
+
+        edited.name = "Renamed audit group"
+        try FeltStore.saveGroup(edited, kind: .activity, editing: group, privacy: privacy, in: context)
+        let savedPolicy = try SensitiveJournalPolicy.load(in: context)
+        #expect(savedPolicy.conceals(groupID: group.id) && entry.content.isPrivate == true)
+        #expect(item.group == edited.name && entry.content.activities.first?.group == "Audit group")
+        #expect(historicalEntry.content.isPrivate == true && !savedPolicy.hides(formerItem, unlocked: false))
     }
 
     @Test func addingAPlacementToACustomSensitiveGroupPermanentlyProtectsEarlierEntries() throws {
@@ -83,13 +116,15 @@ struct SensitiveTrackingTests {
         let entry = try FeltStore.saveEntry(.init(note: "Earlier gym note", activities: [definition.activityObservation()]), in: context)
         try FeltStore.enableCatalogueGroup(places, itemIDs: [otherPlace.id], in: context)
         let group = try #require(context.fetch(FetchDescriptor<TrackingGroup>()).first { $0.name == places.name })
-        try FeltStore.updateGroupPrivacy(group.id, sensitive: true, concealed: false, in: context)
+        try FeltStore.saveGroup(group.content, kind: .activity, editing: group,
+                                privacy: .init(sensitive: true, concealed: false), in: context)
         #expect(entry.content.isPrivate != true)
 
         // The optional group isn't sensitive by default, but its new shared placement is private.
         try FeltStore.enableCatalogueGroup(places, itemIDs: [gym.id], in: context)
         #expect(entry.content.isPrivate == true)
-        try FeltStore.updateGroupPrivacy(group.id, sensitive: false, concealed: false, in: context)
+        try FeltStore.saveGroup(group.content, kind: .activity, editing: group,
+                                privacy: .init(sensitive: false, concealed: false), in: context)
         let policy = try SensitiveJournalPolicy.load(in: context)
         #expect(!policy.hides(definition, unlocked: false))
         #expect(!policy.allows(entry.content, on: .journal))
@@ -118,7 +153,8 @@ struct SensitiveTrackingTests {
         context.insert(group)
         try context.save()
         let activity = try FeltStore.saveDefinition(.init(kind: .activity, name: "Walk", group: group.name), in: context)
-        try FeltStore.updateGroupPrivacy(group.id, sensitive: true, concealed: false, in: context)
+        try FeltStore.saveGroup(group.content, kind: .activity, editing: group,
+                                privacy: .init(sensitive: true, concealed: false), in: context)
         // Reproduce a journal from a build that classified a row dynamically without sealing it.
         let entry = try FeltStore.saveEntry(.init(activities: [activity.activityObservation()]), in: context)
         let previousPolicy = try SensitiveJournalPolicy.load(in: context)

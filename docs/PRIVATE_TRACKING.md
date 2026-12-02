@@ -10,7 +10,7 @@ The optional **Libido**, **Sexual satisfaction**, **Relationship satisfaction**,
 
 ## Sensitive groups
 
-Manage an activity group in **Settings → Logging** or the tracking library. Authenticate with the device and turn on **Sensitive group**. **Conceal in logging** leaves the group out of the composer until you unlock and choose **Show concealed groups**. Shared activities follow the setting across all their placements, including older entries when you add an existing activity to a sensitive group. Entries already protected stay private if a group or activity later changes.
+Manage an activity group in **Settings → Logging** or the tracking library. Authenticate with the device, turn on **Sensitive group**, then tap **Save** to apply it to the group and its history. **Conceal in logging** leaves the group out of the composer until you unlock and choose **Show concealed groups**. Shared activities follow the setting across all their placements, including older entries when you add an existing activity to a sensitive group. Entries already protected stay private if a group or activity later changes.
 
 The lock button on Felt’s main screen opens a private session for the journal, calendar, editor, and Trace. Felt relocks private records when the window goes into the background and covers its inactive windows. Presets and templates remain in the local journal store. This is a device-authenticated view restriction. Full-database encryption beyond system storage protection is a separate feature.
 

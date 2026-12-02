@@ -613,6 +613,55 @@ final class FeltUITests: XCTestCase {
         XCTAssertFalse(locked.label.localizedCaseInsensitiveContains("enabled"))
     }
 
+    #if os(iOS)
+    @MainActor
+    func testCancellingGroupPrivacyKeepsHistoryPublicUntilSave() {
+        let app = launchWithEmptyJournal(arguments: ["--uitesting-unlock-private"])
+        activate(element("navigation.log", in: app))
+        let search = element("composer.search", in: app)
+        activate(search)
+        search.typeText("Friends")
+        search.typeText("\n")
+        activate(app.buttons["Friends"].firstMatch)
+        activate(element("composer.save", in: app))
+
+        activate(element("navigation.settings", in: app))
+        let logging = app.buttons["Logging"].firstMatch
+        reveal(logging, in: app)
+        activate(logging)
+        let groups = app.buttons["Manage activities groups"].firstMatch
+        reveal(groups, in: app)
+        activate(groups)
+        activatePrivateAccess(in: app)
+        let social = app.buttons["Social"].firstMatch
+        reveal(social, in: app)
+        activate(social)
+
+        let sensitive = app.switches["Sensitive group"].firstMatch
+        reveal(sensitive, in: app)
+        XCTAssertEqual(sensitive.value as? String, "0")
+        sensitive.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        XCTAssertEqual(sensitive.value as? String, "1")
+        activate(app.buttons["Cancel"].firstMatch)
+
+        // Opening the editor again must read the persisted setting, with no change from Cancel.
+        activate(social)
+        reveal(sensitive, in: app)
+        XCTAssertEqual(sensitive.value as? String, "0")
+        sensitive.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        activate(app.buttons["Save"].firstMatch)
+
+        activate(app.navigationBars["Activities groups"].buttons.firstMatch)
+        activate(app.navigationBars["Logging"].buttons.firstMatch)
+        activate(app.buttons["Done"].firstMatch)
+        activate(element("navigation.lately", in: app))
+        let entry = element("journal.entry", in: app)
+        XCTAssertTrue(entry.waitForExistence(timeout: 8))
+        activatePrivateAccess(in: app)
+        XCTAssertTrue(entry.waitForNonExistence(timeout: 8))
+    }
+    #endif
+
     @MainActor
     func testSexualWellbeingEntryRequiresUnlockAndStaysOutOfSharing() {
         let app = launchWithEmptyJournal(arguments: ["--uitesting-unlock-private", "-felt.appearance", "dark"])

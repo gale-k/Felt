@@ -126,6 +126,7 @@ private struct TrackingGroupEditor: View {
     @Environment(\.sensitivePolicy) private var privacy
     @Environment(PrivateJournalAccess.self) private var privateAccess
     @State private var content: TrackingGroupContent
+    @State private var pendingPrivacy: TrackingGroupPrivacy?
     @State private var problem: String?
     let kind: TrackingKind
     let request: GroupEditorRequest
@@ -149,9 +150,9 @@ private struct TrackingGroupEditor: View {
                     if kind == .activity {
                         Section {
                             if privateAccess.isUnlocked {
-                                Toggle("Sensitive group", isOn: sensitiveBinding(group.id))
-                                if privacy.isSensitive(groupID: group.id) {
-                                    Toggle("Conceal in logging", isOn: concealedBinding(group.id))
+                                Toggle("Sensitive group", isOn: privacyBinding(\.sensitive, groupID: group.id))
+                                if (pendingPrivacy ?? savedPrivacy(for: group.id)).sensitive {
+                                    Toggle("Conceal in logging", isOn: privacyBinding(\.concealed, groupID: group.id))
                                 }
                             } else {
                                 PrivateAccessButton()
@@ -186,25 +187,27 @@ private struct TrackingGroupEditor: View {
                 Text(problem ?? "")
             }
         }
+        .onChange(of: privateAccess.isUnlocked) { _, unlocked in
+            if !unlocked { pendingPrivacy = nil }
+        }
         #if os(macOS)
         .frame(minWidth: 440, minHeight: 340)
         #endif
     }
 
-    private func sensitiveBinding(_ id: UUID) -> Binding<Bool> {
-        Binding(get: { privacy.isSensitive(groupID: id) }, set: {
-            updatePrivacy(id, sensitive: $0, concealed: privacy.conceals(groupID: id))
-        })
+    private func savedPrivacy(for groupID: UUID) -> TrackingGroupPrivacy {
+        .init(sensitive: privacy.isSensitive(groupID: groupID), concealed: privacy.conceals(groupID: groupID))
     }
 
-    private func concealedBinding(_ id: UUID) -> Binding<Bool> {
-        Binding(get: { privacy.conceals(groupID: id) }, set: { updatePrivacy(id, sensitive: true, concealed: $0) })
-    }
-
-    private func updatePrivacy(_ id: UUID, sensitive: Bool, concealed: Bool) {
-        guard privateAccess.isUnlocked else { return }
-        do { try FeltStore.updateGroupPrivacy(id, sensitive: sensitive, concealed: concealed, in: context) }
-        catch { problem = error.localizedDescription }
+    private func privacyBinding(_ field: WritableKeyPath<TrackingGroupPrivacy, Bool>, groupID: UUID) -> Binding<Bool> {
+        Binding {
+            (pendingPrivacy ?? savedPrivacy(for: groupID))[keyPath: field]
+        } set: { value in
+            // Privacy is part of this edit. Changing a switch must not seal history until Save.
+            var revised = pendingPrivacy ?? savedPrivacy(for: groupID)
+            revised[keyPath: field] = value
+            pendingPrivacy = revised
+        }
     }
 
     private func save() {
@@ -215,7 +218,11 @@ private struct TrackingGroupEditor: View {
         do {
             var revised = content
             revised.colorHex = colour
-            try FeltStore.saveGroup(revised, kind: kind, editing: request.group, in: context)
+            let privacyChange = request.group.flatMap { group in
+                pendingPrivacy.flatMap { $0 == savedPrivacy(for: group.id) ? nil : $0 }
+            }
+            guard privacyChange == nil || privateAccess.isUnlocked else { return }
+            try FeltStore.saveGroup(revised, kind: kind, editing: request.group, privacy: privacyChange, in: context)
             dismiss()
         } catch {
             problem = error.localizedDescription

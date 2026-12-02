@@ -184,7 +184,7 @@ enum FeltStore {
 
     static func saveGroup(
         _ content: TrackingGroupContent, kind: TrackingKind, editing existing: TrackingGroup? = nil,
-        in context: ModelContext
+        privacy: TrackingGroupPrivacy? = nil, in context: ModelContext
     ) throws {
         var content = content
         content.name = content.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -212,8 +212,20 @@ enum FeltStore {
                     }
                     existing.apply(content)
                 }
-                if kind == .activity && existing.name != content.name {
-                    try SensitiveJournalPolicy.preserveHistory(in: context, while: renameMembersAndUpdate)
+                if kind == .activity && (existing.name != content.name || privacy != nil) {
+                    // Classify from both sides of the save so a simultaneous rename
+                    // or privacy change cannot leave earlier observations exposed.
+                    try SensitiveJournalPolicy.preserveHistory(in: context, reseal: privacy != nil) {
+                        if let privacy {
+                            try writeGroupPrivacy(privacy, for: existing.id, in: context)
+                            if privacy.sensitive && existing.name != content.name {
+                                // A historical observation may only have the old group name
+                                // if its definition was moved or removed in the meantime.
+                                try SensitiveJournalPolicy.load(in: context).sealExistingEntries(in: context)
+                            }
+                        }
+                        renameMembersAndUpdate()
+                    }
                 } else {
                     renameMembersAndUpdate()
                 }

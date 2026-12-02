@@ -1,6 +1,11 @@
 import Foundation
 import SwiftData
 
+struct TrackingGroupPrivacy: Equatable {
+    var sensitive: Bool
+    var concealed: Bool
+}
+
 /// Group privacy has its own additive record so earlier schemas remain readable.
 @Model
 final class SensitiveGroupPreference {
@@ -132,32 +137,27 @@ struct SensitiveJournalPolicy {
     /// Use both policies in the library transaction. Moving an existing item
     /// can make its old history sensitive or remove the only reason it was hidden.
     @MainActor
-    static func preserveHistory(in context: ModelContext, while changingLibrary: () throws -> Void) throws {
+    static func preserveHistory(in context: ModelContext, reseal: Bool = false,
+                                while changingLibrary: () throws -> Void) throws {
         let previous = try load(in: context)
         try changingLibrary()
         let updated = try load(in: context)
-        guard previous.sensitiveNames != updated.sensitiveNames || previous.sensitiveActivities != updated.sensitiveActivities
+        guard reseal || previous.sensitiveNames != updated.sensitiveNames || previous.sensitiveActivities != updated.sensitiveActivities
                 || previous.sensitiveMeasurements != updated.sensitiveMeasurements else { return }
         try updated.sealExistingEntries(in: context, including: previous)
     }
 }
 
 extension FeltStore {
-    static func updateGroupPrivacy(_ groupID: UUID, sensitive: Bool, concealed: Bool, in context: ModelContext) throws {
+    /// Called within the group save so a rename and new classification are atomic.
+    static func writeGroupPrivacy(_ change: TrackingGroupPrivacy, for groupID: UUID, in context: ModelContext) throws {
         let query = FetchDescriptor<SensitiveGroupPreference>(predicate: #Predicate { $0.groupID == groupID })
-        try commit(in: context) {
-            if !sensitive {
-                // Protect entries from builds that hid the history without sealing it.
-                let previous = try SensitiveJournalPolicy.load(in: context)
-                if previous.isSensitive(groupID: groupID) { try previous.sealExistingEntries(in: context) }
-            }
-            let existing = try context.fetch(query)
-            if existing.isEmpty {
-                context.insert(SensitiveGroupPreference(groupID: groupID, isSensitive: sensitive, concealsLogging: concealed))
-            } else {
-                for preference in existing { preference.apply(isSensitive: sensitive, concealsLogging: concealed) }
-            }
-            if sensitive { try SensitiveJournalPolicy.load(in: context).sealExistingEntries(in: context) }
+        let existing = try context.fetch(query)
+        if existing.isEmpty {
+            context.insert(SensitiveGroupPreference(groupID: groupID, isSensitive: change.sensitive,
+                                                    concealsLogging: change.concealed))
+        } else {
+            for preference in existing { preference.apply(isSensitive: change.sensitive, concealsLogging: change.concealed) }
         }
     }
 }
