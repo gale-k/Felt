@@ -20,9 +20,15 @@ struct TrackingIcon: View {
                 image.resizable().scaledToFit()
             } else if Self.isEmoji(value) {
                 Text(value).lineLimit(1)
+            } else if let symbol = FeltTrackingSymbol(rawValue: value) {
+                FeltTrackingGlyph(symbol: symbol)
+            } else if Self.hasSymbol(value) {
+                Image(systemName: value).symbolRenderingMode(.monochrome)
+            } else if let symbol = FeltTrackingSymbol(rawValue: fallback) {
+                // A group can supply a Felt symbol to items that use its default icon.
+                FeltTrackingGlyph(symbol: symbol)
             } else {
-                Image(systemName: Self.hasSymbol(value) ? value : fallback)
-                    .symbolRenderingMode(.monochrome)
+                Image(systemName: fallback).symbolRenderingMode(.monochrome)
             }
         }
         .accessibilityHidden(true)
@@ -48,6 +54,7 @@ struct TrackingIcon: View {
     static func label(for value: String) -> String {
         if value.isEmpty { return "Default" }
         if value.hasPrefix(imagePrefix) { return "Custom image" }
+        if let symbol = FeltTrackingSymbol(rawValue: value) { return symbol.title }
         return value
     }
 

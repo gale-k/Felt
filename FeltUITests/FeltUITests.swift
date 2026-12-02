@@ -324,6 +324,120 @@ final class FeltUITests: XCTestCase {
     }
 
     @MainActor
+    func testEditingAnExistingActivityInLogUpdatesTheCurrentDraft() {
+        let app = launchWithEmptyJournal()
+        activate(element("navigation.log", in: app))
+        let search = element("composer.search", in: app)
+        activate(search)
+        search.typeText("Walking")
+        search.typeText("\n")
+        let walkingID = starterID(.activity, 301)
+        let walking = element("composer.activity.items.\(walkingID)", in: app)
+        activate(walking)
+        XCTAssertTrue(walking.isSelected)
+
+        // Editing from a long press leaves the activity selected in the draft.
+        #if os(iOS)
+        walking.press(forDuration: 1.1)
+        #else
+        walking.rightClick()
+        #endif
+        activate(app.buttons["Edit Walking"].firstMatch)
+        let name = app.textFields["Name"]
+        activate(name)
+        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Walking".count) + "Evening stroll")
+        activate(element("tracking.icon.field", in: app))
+        #if os(iOS)
+        let allSymbols = element("tracking.icon.allSymbols", in: app)
+        activate(allSymbols)
+        activate(element("tracking.icon.category.animals", in: app))
+        XCTAssertTrue(app.navigationBars["Animals"].waitForExistence(timeout: 8))
+        // Return to global search and find a glyph by its keyword.
+        activate(app.navigationBars["Animals"].buttons.firstMatch)
+        activate(app.navigationBars["All Symbols"].buttons.firstMatch)
+        #endif
+        let icons = element("tracking.symbol.search", in: app)
+        activate(icons)
+        icons.typeText("pet friendly")
+        activate(element("tracking.icon.teddybear", in: app))
+        XCTAssertEqual(element("tracking.icon.field", in: app).value as? String, "teddybear")
+        activate(element("tracking.definition.save", in: app))
+
+        let clear = element("composer.search.clear", in: app)
+        if clear.exists { activate(clear) }
+        activate(element("composer.save", in: app))
+        let lately = element("navigation.lately", in: app)
+        // In the split view, the row label is the tappable element.
+        activate(lately.elementType == .image ? app.staticTexts["lately."].firstMatch : lately)
+        activate(element("journal.entry", in: app))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Evening stroll")).firstMatch.waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    func testHoldingAndDraggingLogIconsReordersThemAndKeepsEditAvailable() {
+        let app = launchWithEmptyJournal(arguments: ["-felt.logging.emotionSubgroups", "NO"])
+        activate(element("navigation.log", in: app))
+        let happy = element("composer.emotion.items.\(starterID(.emotion, 0))", in: app)
+        let calm = element("composer.emotion.items.\(starterID(.emotion, 7))", in: app)
+        if !happy.waitForExistence(timeout: 3) {
+            activate(element("composer.group.heading.emotions", in: app))
+        }
+        XCTAssertTrue(calm.waitForExistence(timeout: 8))
+        reveal(happy, in: app)
+        let previous = happy.frame
+        let destination = calm.frame
+        func expectMoved() {
+            // The tiles animate after the drop. XCTest can return the pre-animation
+            // frame even after the touch event has finished.
+            let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let current = happy.frame
+                return hypot(current.midX - previous.midX, current.midY - previous.midY) > 12
+                    && hypot(current.midX - destination.midX, current.midY - destination.midY) < 12
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 10), .completed)
+        }
+
+        #if os(iOS)
+        happy.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.55, thenDragTo: calm.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+                   withVelocity: .slow, thenHoldForDuration: 0.3)
+        #else
+        happy.click(forDuration: 0.55, thenDragTo: calm)
+        #endif
+        expectMoved()
+        XCTAssertFalse(happy.isSelected)
+
+        activate(element("composer.close", in: app))
+        activate(element("navigation.log", in: app))
+        XCTAssertTrue(happy.waitForExistence(timeout: 8))
+        expectMoved()
+        activate(happy)
+        XCTAssertTrue(happy.isSelected)
+        activate(happy)
+        XCTAssertFalse(happy.isSelected)
+
+        // Holding still opens the edit menu instead of making a selection or moving the tile.
+        #if os(iOS)
+        happy.press(forDuration: 1)
+        #else
+        happy.rightClick()
+        #endif
+        activate(app.buttons["Edit Happy"].firstMatch)
+        activate(element("tracking.icon.field", in: app))
+        let search = element("tracking.symbol.search", in: app)
+        activate(search)
+        search.typeText("tongue")
+        XCTAssertTrue(element("tracking.icon.felt.tongue", in: app).waitForExistence(timeout: 8))
+        XCTAssertTrue(element("tracking.icon.felt.face.tongue", in: app).exists)
+        activate(app.buttons["Clear search"])
+        search.typeText("coil")
+        XCTAssertTrue(element("tracking.icon.felt.iud.hormonal", in: app).waitForExistence(timeout: 8))
+        activate(element("tracking.icon.felt.iud.copper", in: app))
+        XCTAssertEqual(element("tracking.icon.field", in: app).value as? String, "Copper IUD")
+        activate(element("tracking.definition.save", in: app))
+    }
+
+    @MainActor
     func testSelectionStylesAreIndependentlyConfigurable() {
         let app = launchWithEmptyJournal(arguments: ["-felt.appearance", "dark"])
         activate(element("navigation.settings", in: app))

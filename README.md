@@ -14,7 +14,7 @@ Open `Felt.xcodeproj` and select the shared **Felt** scheme. Choose an iPhone or
 
 The app begins with a starter tracking library and an empty journal. Use **Add Group** in the logger to browse 28 activity groups and enable the suggestions you want. Use Settings to edit definitions, create writing templates, choose a mood icon style and configure Today. Emotions and activities appear in one searchable composer, with independent icon tile, circle tile or pill preferences. Edit an existing check-in directly from Today. Changing a definition leaves already recorded observations readable with their historical details.
 
-In **Settings → Tracking library**, edit the icon for an emotion, activity or group. Browse symbol and emoji collections such as **Moon & Stars**, **Botanicals** and **Cozy Corners**, search for a symbol by name, or import an image.
+In **Log**, press and hold an emotion or activity to edit it, or hold and drag it onto another tile to change the group’s order. Use **Edit activities** to find an existing activity. **Settings → Tracking library** also lets you edit groups. When choosing an icon, browse Felt’s themed collections, open **All Symbols** for thousands more, search by name or subject, or import an image.
 
 Use **Settings → iCloud Backup** to save a restorable copy of your journal to iCloud Drive. Backups include attachments and habit history, with optional password encryption. [Backup and restore guide](docs/BACKUP.md)
 

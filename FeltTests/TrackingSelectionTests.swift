@@ -5,6 +5,28 @@ import Testing
 
 @MainActor
 struct TrackingSelectionTests {
+    @Test func manualLogOrderPreservesExistingPreferencesAndUnavailableItems() {
+        let old = Data(#"{"expansion":"collapsed","itemOrder":"favourites","abbreviated":false,"hidden":true}"#.utf8)
+        var options = LoggingGroupOptions(data: old)
+        #expect(options.expansion == .collapsed && options.itemOrder == .favourites && !options.abbreviated && options.hidden)
+
+        let first = UUID()
+        let second = UUID()
+        let third = UUID()
+        let new = UUID()
+        let moved = options.move(first, to: third, in: [first, second, third])
+        #expect(moved)
+        #expect(options.itemOrder == .manual)
+        #expect(options.ordering([first, second, third, new]) == [second, third, first, new])
+        let movedMissing = options.move(new, to: first, in: [first, second, third])
+        #expect(!movedMissing)
+        let movedAgain = options.move(first, to: second, in: [second, first])
+        #expect(movedAgain)
+        let reloaded = LoggingGroupOptions(data: options.encoded)
+        #expect(reloaded.ordering([first, second, third, new]) == [first, third, second, new])
+        #expect(reloaded.expansion == .collapsed && reloaded.hidden && !reloaded.abbreviated)
+    }
+
     @Test func upgradesAnExistingV1StoreWithoutReplacingDefinitionsOrSnapshots() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

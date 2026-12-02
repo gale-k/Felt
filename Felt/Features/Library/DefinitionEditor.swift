@@ -15,14 +15,16 @@ struct DefinitionEditor: View {
     @Environment(PrivateJournalAccess.self) private var privateAccess
     @Query(sort: \TrackingGroup.sortOrder) private var groups: [TrackingGroup]
     let request: DefinitionEditorRequest
+    private let onSaved: ((TrackingDefinition) -> Void)?
     @State private var content: DefinitionContent
     @State private var rangeMin = ""
     @State private var rangeMax = ""
     @State private var step = ""
     @State private var problem: String?
 
-    init(request: DefinitionEditorRequest) {
+    init(request: DefinitionEditorRequest, onSaved: ((TrackingDefinition) -> Void)? = nil) {
         self.request = request
+        self.onSaved = onSaved
         _content = State(initialValue: request.content)
     }
 
@@ -83,6 +85,7 @@ struct DefinitionEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save", action: save)
                         .disabled(content.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("tracking.definition.save")
                 }
             }
             .alert("Couldn’t save definition", isPresented: Binding(
@@ -147,7 +150,9 @@ struct DefinitionEditor: View {
         }
 
         do {
-            try FeltStore.saveDefinition(updated, editing: request.definition, in: context)
+            // Let the calling composer refresh any pending observation only after the library save succeeds.
+            let definition = try FeltStore.saveDefinition(updated, editing: request.definition, in: context)
+            onSaved?(definition)
             dismiss()
         } catch {
             problem = (error as? FeltStoreError)?.errorDescription ?? "Your changes are still here."

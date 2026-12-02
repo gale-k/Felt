@@ -12,18 +12,59 @@ struct TrackingOption: Identifiable {
     let fallback: String
 }
 
+/// Reordering belongs to one Log group, even when the same item also appears elsewhere.
+struct TrackingChoiceReordering {
+    let move: (UUID, UUID) -> Bool
+}
+
 /// The same collection drives the composer, full library, search and style preview.
 struct SelectableTrackingItems: View {
+    private struct HeldTile {
+        let id: UUID
+        let origin: CGPoint
+        var moved = false
+    }
+
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Namespace private var tileSpace
+    @State private var frames: [UUID: CGRect] = [:]
+    @State private var held: HeldTile?
+    @State private var target: UUID?
+    @State private var menu: UUID?
     let options: [TrackingOption]
     let selectedIDs: Set<UUID>
     let style: SelectionStyle
     let identifierPrefix: String
     var labelPrefix: String? = nil
     var dense = false
+    var onEdit: ((UUID) -> Void)?
+    var reordering: TrackingChoiceReordering?
     var onToggle: (UUID) -> Void
 
+    @ViewBuilder
     var body: some View {
+        if reordering != nil {
+            #if os(iOS)
+            layout.coordinateSpace(name: tileSpace)
+                .background {
+                    LogTilePressHost(canBegin: { tile(at: $0) != nil }, handle: handlePress)
+                }
+            #else
+            layout.coordinateSpace(name: tileSpace)
+                .highPriorityGesture(DragGesture(minimumDistance: 8, coordinateSpace: .named(tileSpace))
+                    .onChanged { value in
+                        if held == nil { begin(at: value.startLocation) }
+                        update(at: value.location)
+                    }
+                    .onEnded { value in finish(at: value.location, showMenu: false) })
+            #endif
+        } else {
+            layout
+        }
+    }
+
+    @ViewBuilder
+    private var layout: some View {
         switch style {
         case .pills:
             WrappingSelectionLayout {
@@ -47,15 +88,167 @@ struct SelectableTrackingItems: View {
         return dense ? 66 : 83
     }
 
+    @ViewBuilder
     private func choice(_ option: TrackingOption, hasLongLabels: Bool) -> some View {
-        TrackingChoice(option: option, style: style, selected: selectedIDs.contains(option.id),
+        let choice = TrackingChoice(option: option, style: style, selected: selectedIDs.contains(option.id),
                        dense: dense, hasLongLabels: hasLongLabels) {
             onToggle(option.id)
         }
         .accessibilityLabel(labelPrefix.map { "\($0) \(option.name)" } ?? option.name)
         .accessibilityIdentifier("\(identifierPrefix).\(option.id.uuidString)")
+        .accessibilityActions { itemActions(option) }
+
+        // Only expanded, unfiltered Log items get measured as reorder targets.
+        if reordering != nil {
+            let measured = choice
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(tileSpace)) } action: { frame in
+                    frames[option.id] = frame
+                }
+                .onDisappear { frames.removeValue(forKey: option.id) }
+                .opacity(held?.id == option.id && held?.moved == true ? 0.55 : 1)
+                .overlay {
+                    if target == option.id {
+                        RoundedRectangle(cornerRadius: 12).strokeBorder(FeltTheme.identity, lineWidth: 2)
+                            .allowsHitTesting(false)
+                    }
+                }
+            #if os(iOS)
+            measured.confirmationDialog(option.name, isPresented: menuBinding(for: option.id), titleVisibility: .visible) {
+                itemActions(option)
+            }
+            #else
+            measured.contextMenu { itemActions(option) }
+            #endif
+        } else {
+            choice.contextMenu { itemActions(option) }
+        }
+    }
+
+    private func tile(at point: CGPoint) -> UUID? {
+        options.first { frames[$0.id]?.contains(point) == true }?.id
+    }
+
+    private func begin(at point: CGPoint) {
+        if let id = tile(at: point) { held = HeldTile(id: id, origin: point) }
+    }
+
+    private func update(at point: CGPoint) {
+        guard let held else { return }
+        if !held.moved && hypot(point.x - held.origin.x, point.y - held.origin.y) > 8 {
+            self.held?.moved = true
+        }
+        let destination = self.held?.moved == true ? tile(at: point) : nil
+        let target = destination == held.id ? nil : destination
+        if target != self.target { self.target = target }
+    }
+
+    private func finish(at point: CGPoint, showMenu: Bool) {
+        update(at: point)
+        if let held {
+            if held.moved, let target {
+                _ = reordering?.move(held.id, target)
+            } else if !held.moved, showMenu {
+                menu = held.id
+            }
+        }
+        held = nil
+        target = nil
+    }
+
+    #if os(iOS)
+    private func menuBinding(for id: UUID) -> Binding<Bool> {
+        Binding(get: { menu == id }, set: { if !$0 && menu == id { menu = nil } })
+    }
+
+    private func handlePress(_ state: UIGestureRecognizer.State, point: CGPoint) {
+        switch state {
+        case .began: begin(at: point)
+        case .changed: update(at: point)
+        case .ended: finish(at: point, showMenu: true)
+        case .cancelled, .failed:
+            held = nil
+            target = nil
+        default: break
+        }
+    }
+    #endif
+
+    @ViewBuilder
+    private func itemActions(_ option: TrackingOption) -> some View {
+        if let onEdit {
+            Button("Edit \(option.name)", systemImage: "pencil") { onEdit(option.id) }
+                .accessibilityIdentifier("composer.editItem.\(option.id.uuidString)")
+        }
+        if let reordering, let index = options.firstIndex(where: { $0.id == option.id }) {
+            // Offer an equivalent reorder to people who use VoiceOver or the context menu.
+            if index > options.startIndex {
+                Button("Move earlier", systemImage: "arrow.up") { _ = reordering.move(option.id, options[index - 1].id) }
+            }
+            if index + 1 < options.endIndex {
+                Button("Move later", systemImage: "arrow.down") { _ = reordering.move(option.id, options[index + 1].id) }
+            }
+        }
     }
 }
+
+#if os(iOS)
+/// Resolve a scroll, a tap, and a held tile at the scroll view that owns those touches.
+private struct LogTilePressHost: UIViewRepresentable {
+    let canBegin: (CGPoint) -> Bool
+    let handle: (UIGestureRecognizer.State, CGPoint) -> Void
+
+    func makeUIView(context: Context) -> Host {
+        let host = Host()
+        host.isUserInteractionEnabled = false
+        return host
+    }
+
+    func updateUIView(_ host: Host, context: Context) {
+        host.canBegin = canBegin
+        host.handle = handle
+    }
+
+    static func dismantleUIView(_ host: Host, coordinator: ()) { host.detach() }
+
+    final class Press: UILongPressGestureRecognizer {}
+
+    final class Host: UIView, UIGestureRecognizerDelegate {
+        var canBegin: ((CGPoint) -> Bool)?
+        var handle: ((UIGestureRecognizer.State, CGPoint) -> Void)?
+        private lazy var press: Press = {
+            let press = Press(target: self, action: #selector(receive(_:)))
+            press.minimumPressDuration = 0.4
+            press.delegate = self
+            return press
+        }()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            detach()
+            guard window != nil else { return }
+            var ancestor = superview
+            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+            ancestor?.addGestureRecognizer(press)
+        }
+
+        func detach() { press.view?.removeGestureRecognizer(press) }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            canBegin?(touch.location(in: self)) == true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            // A quick swipe can scroll immediately. Once a hold has won, it owns the release.
+            !(other is UIPanGestureRecognizer) && !(other is Press)
+        }
+
+        @objc private func receive(_ recognizer: UILongPressGestureRecognizer) {
+            handle?(recognizer.state, recognizer.location(in: self))
+        }
+    }
+}
+#endif
 
 private struct TrackingChoice: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

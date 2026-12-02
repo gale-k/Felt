@@ -43,6 +43,7 @@ private enum ComposerSheet: Identifiable {
     case writing
     case measurement(MeasurementSelection)
     case catalogue
+    case activityLibrary
 
     var id: String {
         switch self {
@@ -50,6 +51,7 @@ private enum ComposerSheet: Identifiable {
         case .writing: "writing"
         case .measurement(let measurement): measurement.id.uuidString
         case .catalogue: "catalogue"
+        case .activityLibrary: "activityLibrary"
         }
     }
 }
@@ -154,13 +156,15 @@ struct EntryComposer: View {
                 Group {
                     switch sheet {
                     case .definition(let request):
-                        DefinitionEditor(request: request)
+                        DefinitionEditor(request: request, onSaved: refreshPendingTracking)
                     case .writing:
                         ExpandedJournalEditor(note: $content.note)
                     case .measurement(let selection):
                         MeasurementValueEditor(selection: selection, onSave: recordMeasurement)
                     case .catalogue:
                         StarterGroupCatalogue()
+                    case .activityLibrary:
+                        activityLibrary
                     }
                 }
                 .modifier(PrivateScreenCover())
@@ -447,6 +451,15 @@ struct EntryComposer: View {
                 grouped(section, library: emotions, limit: 15)
             }
         }
+        if !searching || !activitySections.isEmpty {
+            Button("Edit activities", systemImage: "pencil") {
+                searchFocused = false
+                activeSheet = .activityLibrary
+            }
+            .buttonStyle(.borderless)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("composer.editActivities")
+        }
         ForEach(activitySections) { section in
             grouped(section, library: activities)
         }
@@ -471,9 +484,46 @@ struct EntryComposer: View {
         return LoggingGroup(section: section, library: library, usage: usage, style: settings.style,
                             selected: content.selectionIDs(for: library.kind), searching: !searchTerm.isEmpty,
                             initiallyCollapsed: library.kind == .emotion && settings.startsCollapsed, limit: limit,
-                            onToggle: { library.toggle($0, in: &content) }) {
+                            onToggle: { library.toggle($0, in: &content) }, onEdit: editTracking) {
             let order = (definitions.filter { $0.kind == library.kind }.map(\.sortOrder).max() ?? -1) + 1
             activeSheet = .definition(.init(content: .init(kind: library.kind, sortOrder: order, group: section.groupName)))
+        }
+    }
+
+    private var activityLibrary: some View {
+        NavigationStack {
+            DefinitionCollection(kind: .activity, onSaved: refreshPendingTracking)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { activeSheet = nil }
+                            .accessibilityIdentifier("composer.editActivities.done")
+                    }
+                }
+        }
+        #if os(macOS)
+        .frame(minWidth: 470, minHeight: 480)
+        #endif
+    }
+
+    private func editTracking(_ definition: TrackingDefinition) {
+        guard !privacy.hides(definition, unlocked: privateAccess.isUnlocked, showConcealed: showsConcealedGroups) else { return }
+        searchFocused = false
+        activeSheet = .definition(.init(content: definition.content, definition: definition))
+    }
+
+    private func refreshPendingTracking(_ definition: TrackingDefinition) {
+        // A new draft uses the latest label and icon but keeps the user's note or
+        // intensity. An existing entry still owns its historical snapshots.
+        guard !request.isEditing else { return }
+        let color = definition.colorHex.isEmpty
+            ? groups.first { $0.kind == definition.kind && $0.name == definition.group }?.colorHex
+            : definition.colorHex
+        if let index = content.activities.firstIndex(where: { $0.id == definition.id }) {
+            let note = content.activities[index].note
+            content.activities[index] = definition.activityObservation(note: note, resolvedColor: color)
+        } else if let index = content.emotions.firstIndex(where: { $0.id == definition.id }) {
+            let intensity = content.emotions[index].intensity
+            content.emotions[index] = definition.emotionObservation(intensity: intensity, resolvedColor: color)
         }
     }
 

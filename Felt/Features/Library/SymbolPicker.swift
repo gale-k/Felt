@@ -12,6 +12,8 @@ struct SymbolPicker: View {
     @State private var emoji = ""
     @State private var importing = false
     @State private var importError: String?
+    @State private var catalogue: TrackingSymbolCatalogue?
+    @State private var catalogueLoaded = false
 
     var body: some View {
         NavigationStack {
@@ -33,6 +35,10 @@ struct SymbolPicker: View {
                     Button("Cancel") { dismiss() }
                 }
             }
+        }
+        .task {
+            catalogue = await TrackingSymbolCatalogue.load.value
+            catalogueLoaded = true
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.image]) { result in
             do {
@@ -107,6 +113,11 @@ struct SymbolPicker: View {
             .frame(minHeight: 44)
             .background(FeltTheme.surface, in: .rect(cornerRadius: 10))
             if search.isEmpty {
+                if let catalogue {
+                    allSymbolsLink(catalogue)
+                } else if !catalogueLoaded {
+                    ProgressView("Loading symbol library")
+                }
                 collections
             } else {
                 searchResults(for: search)
@@ -121,6 +132,8 @@ struct SymbolPicker: View {
         }
         // An installed system symbol can be chosen even when it isn't curated.
         let exact = !matches.contains { $0.icons.contains(query) } && TrackingIcon.hasSymbol(query)
+        let shown = Set(matches.flatMap(\.icons) + (exact ? [query] : []))
+        let more = catalogue?.matches(query, excluding: shown) ?? []
         return LazyVStack(alignment: .leading, spacing: 18) {
             if exact {
                 iconSection("Exact system symbol", icons: [query])
@@ -128,15 +141,61 @@ struct SymbolPicker: View {
             ForEach(matches, id: \.title) { title, icons in
                 iconSection(title, icons: icons)
             }
-            if !exact && matches.isEmpty {
+            if !more.isEmpty {
+                Text("More symbols").font(.headline).accessibilityAddTraits(.isHeader)
+                catalogueGrid(more)
+            } else if !catalogueLoaded {
+                ProgressView("Loading symbol library")
+            } else if !exact && matches.isEmpty {
                 ContentUnavailableView.search(text: query)
             }
         }
     }
 
+    private func allSymbolsLink(_ catalogue: TrackingSymbolCatalogue) -> some View {
+        NavigationLink {
+            pickerPage("All Symbols") {
+                LazyVGrid(columns: collectionColumns, spacing: 10) {
+                    ForEach(catalogue.categories) { category in
+                        NavigationLink {
+                            pickerPage(category.title) {
+                                catalogueGrid(catalogue.symbols(in: category))
+                            }
+                        } label: {
+                            collectionCard(category.title, icons: [category.icon])
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(category.title)
+                        .accessibilityIdentifier("tracking.icon.category.\(category.id)")
+                    }
+                }
+            }
+        } label: {
+            HStack {
+                Label("All Symbols", systemImage: "square.grid.3x3")
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.forward")
+                    .font(.caption.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(FeltTheme.identity)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(minHeight: 48)
+            .background(FeltTheme.identityWash, in: .rect(cornerRadius: 12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("tracking.icon.allSymbols")
+    }
+
+    private var collectionColumns: [GridItem] {
+        [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 260 : 150), spacing: 10)]
+    }
+
     private var collections: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 260 : 150), spacing: 10)],
-                  spacing: 10) {
+        LazyVGrid(columns: collectionColumns, spacing: 10) {
             ForEach(TrackingIconCollection.available) { collection in
                 let icons = emojiMode ? collection.emoji : collection.symbols
                 if !icons.isEmpty {
@@ -204,25 +263,45 @@ struct SymbolPicker: View {
     }
 
     private func iconGrid(_ icons: [String]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 68 : 48), spacing: 8)], spacing: 8) {
+        LazyVGrid(columns: iconColumns, spacing: 8) {
             ForEach(icons, id: \.self) { icon in
-                Button { choose(icon) } label: {
-                    TrackingIcon(value: icon)
-                        .font(.title3)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(selection == icon ? FeltTheme.identityWash : FeltTheme.surface,
-                                    in: .rect(cornerRadius: 10))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(FeltTheme.identity)
-                .accessibilityLabel(icon.replacingOccurrences(of: ".", with: " "))
-                .accessibilityAddTraits(selection == icon ? .isSelected : [])
-                .accessibilityIdentifier("tracking.icon.\(icon)")
-                .help(icon)
+                iconButton(icon, selected: selection == icon) { TrackingIcon(value: icon) }
             }
         }
+    }
+
+    private var iconColumns: [GridItem] {
+        [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 68 : 48), spacing: 8)]
+    }
+
+    private func catalogueGrid(_ symbols: [TrackingSymbolCatalogue.Symbol]) -> some View {
+        LazyVGrid(columns: iconColumns, spacing: 8) {
+            ForEach(symbols) { symbol in
+                // Resolve the glyph as its cell comes into view instead of loading the whole library.
+                if let name = symbol.availableName {
+                    iconButton(name, selected: symbol.hasName(selection)) {
+                        Image(systemName: name).symbolRenderingMode(.monochrome).accessibilityHidden(true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func iconButton<Glyph: View>(_ icon: String, selected: Bool, @ViewBuilder glyph: () -> Glyph) -> some View {
+        Button { choose(icon) } label: {
+            glyph()
+                .font(.title3)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .background(selected ? FeltTheme.identityWash : FeltTheme.surface, in: .rect(cornerRadius: 10))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(FeltTheme.identity)
+        .accessibilityLabel(FeltTrackingSymbol(rawValue: icon)?.title ?? icon.replacingOccurrences(of: ".", with: " "))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("tracking.icon.\(icon)")
+        .help(TrackingIcon.label(for: icon))
     }
 
     private func choose(_ value: String) {

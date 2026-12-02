@@ -8,8 +8,7 @@ struct TrackingIconCollection: Identifiable {
 
     var id: String { title }
 
-    // Keep stored choices as standard symbol names and emoji so they can be
-    // rendered by the same icon view in the journal, library and exported data.
+    // Stable Felt and system symbol names share the existing icon field.
     static let all: [Self] = [
         .init(title: "Hearts & Hugs", symbols: [
             "heart", "hands.sparkles", "person.2.fill", "heart.fill", "heart.circle.fill",
@@ -21,9 +20,10 @@ struct TrackingIconCollection: Identifiable {
         ], emoji: ["💛", "🫂", "🫶", "🤍", "💜", "💗", "💞", "🤝", "👋", "💌"]),
         .init(title: "Little Faces", symbols: [
             "face.smiling", "face.dashed", "eye", "face.smiling.inverse", "eyes", "eye.fill",
-            "eye.slash", "eye.circle", "mouth", "nose", "ear", "eyebrow", "mustache",
+            "eye.slash", "eye.circle", "mouth", FeltTrackingSymbol.tongue.rawValue, FeltTrackingSymbol.tongueFace.rawValue,
+            "nose", "ear", "eyebrow", "mustache",
             "eyeglasses", "sunglasses", "theatermasks", "theatermasks.fill", "facemask"
-        ], emoji: ["😊", "😌", "🥹", "🙃", "😅", "🥺", "😴", "🫠", "🤭", "😶‍🌫️", "😵‍💫", "🥰", "😢", "😤"]),
+        ], emoji: ["😊", "😌", "🥹", "🙃", "😅", "🥺", "😴", "🫠", "🤭", "😶‍🌫️", "😵‍💫", "🥰", "😢", "😤", "👅", "😛"]),
         .init(title: "Moon & Stars", symbols: [
             "moon.stars.fill", "sparkles", "star", "moon", "moon.fill", "moon.stars", "moon.zzz",
             "moon.zzz.fill", "moonphase.new.moon", "moonphase.waxing.crescent", "moonphase.first.quarter",
@@ -90,7 +90,8 @@ struct TrackingIconCollection: Identifiable {
             "crown.fill", "balloon.2", "party.popper"
         ], emoji: ["🏃", "🎮", "🎉", "🧩", "🎲", "🎯", "🛼", "⚽", "🧘", "🏊", "🏅", "🪁"]),
         .init(title: "Body & Care", symbols: [
-            "bandage.fill", "brain.head.profile", "figure.mind.and.body", "brain", "brain.fill",
+            "bandage.fill", "brain.head.profile", "figure.mind.and.body", FeltTrackingSymbol.copperIUD.rawValue,
+            FeltTrackingSymbol.hormonalIUD.rawValue, "brain", "brain.fill",
             "cross.case", "cross.case.fill", "pills", "pill.fill", "stethoscope", "cross.vial",
             "heart.circle", "waveform.path", "waveform.path.ecg", "lungs", "hand.raised", "hand.raised.fill",
             "allergens", "comb", "shield.checkered", "shield.slash", "bubbles.and.sparkles",
@@ -109,7 +110,8 @@ struct TrackingIconCollection: Identifiable {
 
     // Resolve availability once so typing in Search doesn't reload every glyph.
     static let available: [Self] = all.map { collection in
-        Self(title: collection.title, symbols: collection.symbols.filter(TrackingIcon.hasSymbol), emoji: collection.emoji)
+        let supported = collection.symbols.filter { FeltTrackingSymbol(rawValue: $0) != nil || TrackingIcon.hasSymbol($0) }
+        return Self(title: collection.title, symbols: supported, emoji: collection.emoji)
     }
 
     func matchingSymbols(_ query: String) -> [String] {
@@ -117,6 +119,7 @@ struct TrackingIconCollection: Identifiable {
         return symbols.filter {
             $0.localizedStandardContains(query)
                 || $0.replacingOccurrences(of: ".", with: " ").localizedStandardContains(query)
+                || FeltTrackingSymbol(rawValue: $0)?.matches(query) == true
         }
     }
 }

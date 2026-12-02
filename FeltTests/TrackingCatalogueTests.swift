@@ -37,13 +37,38 @@ struct TrackingCatalogueTests {
         }.map { $0.content.icon } + StarterDefinitions.groups.map { $0.content.icon }
 
         // A typo would silently hide a choice at runtime, so check the source lists.
-        #expect(symbols.filter { !TrackingIcon.hasSymbol($0) }.isEmpty)
+        #expect(symbols.filter { FeltTrackingSymbol(rawValue: $0) == nil && !TrackingIcon.hasSymbol($0) }.isEmpty)
         #expect(emoji.filter { $0.count != 1 || !TrackingIcon.isEmoji($0) }.isEmpty)
         #expect(Set(symbols).count == symbols.count)
         #expect(Set(emoji).count == emoji.count)
         #expect(Set(collections.map(\.id)).count == collections.count)
         #expect(collections.allSatisfy { $0.symbols.count >= 3 && $0.emoji.count >= 3 })
         #expect(Set(starterSymbols).subtracting(symbols).isEmpty)
+    }
+
+    @Test func feltSymbolsAppearUnderTheirNamesAndCommonSearchTerms() {
+        let collections = TrackingIconCollection.available
+        let tongue = collections.flatMap { $0.matchingSymbols("tongue") }
+        let coil = collections.flatMap { $0.matchingSymbols("coil") }
+        #expect(tongue.contains(FeltTrackingSymbol.tongue.rawValue) && tongue.contains(FeltTrackingSymbol.tongueFace.rawValue))
+        #expect(coil.contains(FeltTrackingSymbol.copperIUD.rawValue) && coil.contains(FeltTrackingSymbol.hormonalIUD.rawValue))
+        #expect(TrackingIcon.label(for: FeltTrackingSymbol.copperIUD.rawValue) == "Copper IUD")
+    }
+
+    @Test func expandedIconIndexFindsSymbolsBySubject() async throws {
+        let loaded = await TrackingSymbolCatalogue.load.value
+        let catalogue = try #require(loaded)
+        let animals = try #require(catalogue.categories.first { $0.id == "animals" })
+        let food = try #require(catalogue.categories.first { $0.id == "food" })
+        let allNames = Set(catalogue.categories.flatMap { catalogue.symbols(in: $0).map(\.name) })
+
+        // Exercise the packaged resource and a subject keyword absent from the symbol name.
+        #expect(allNames.count > 6_000)
+        #expect(catalogue.symbols(in: animals).contains { $0.name == "teddybear" })
+        #expect(catalogue.symbols(in: food).contains { $0.name == "carrot.fill" })
+        let matches = catalogue.matches("pet friendly", excluding: [])
+        #expect(matches.contains { $0.availableName == "teddybear" })
+        #expect(!catalogue.matches("pet friendly", excluding: ["teddybear"]).contains { $0.name == "teddybear" })
     }
 
     @Test func everyRequiredLabelHasAValidIconAndAnAvailablePlacement() throws {

@@ -14,7 +14,9 @@ In **Settings → Logging**, open the relevant group manager to change order, vi
 
 Use **Add Group** below the activity groups, or **Settings → Logging → Activity groups → Add Group**, to browse suggestions. Search by group name or activity and tap tiles to choose which activities appear when logging. In a group you already use, tap a checked tile to turn it off, then choose **Save Changes**. Use **Select All** or **Deselect All** for the whole preset. Your journal history stays intact, and a shared activity remains available in any other group where it is enabled. Turn a tile back on from the same screen. Moon stays optional. Selecting a shared activity in the logger contributes one observation to the entry.
 
-Use the tracking library in Settings to edit items, move them between groups, reorder them or change favourite status, names, icons and colours. The icon chooser accepts SF Symbols, emoji and imported thumbnails. **Merge for future logging** archives the source and transfers its favourite status to the chosen item. Past labels, IDs and chart counts stay intact.
+Press and hold an emotion or activity in Log to edit it, or choose **Edit activities** to search the activity library. Hold and drag a tile onto another tile in the same expanded group to save a manual order for that group on this device. The tile menu also offers **Move earlier** and **Move later**. Expand **Show more** to reach the rest of a group, or change **Item order** under **Settings → Logging** to choose a different sort.
+
+The icon chooser offers themed collections, an **All Symbols** browser and search by symbol name or subject, alongside emoji and imported thumbnails. Find Felt’s tongue symbols in **Little Faces** and its IUD symbols in **Body & Care**. Symbol availability follows the device’s OS. **Merge for future logging** archives the source and transfers its favourite status to the chosen item. Past labels, IDs and chart counts stay intact.
 
 ## Measurements, writing and entry options
 

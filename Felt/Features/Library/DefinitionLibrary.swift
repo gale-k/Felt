@@ -23,12 +23,16 @@ struct DefinitionCollection: View {
     @Environment(PrivateJournalAccess.self) private var privateAccess
     @Query(sort: \TrackingDefinition.sortOrder) private var definitions: [TrackingDefinition]
     let kind: TrackingKind
+    var onSaved: ((TrackingDefinition) -> Void)?
 
     @State private var editor: DefinitionEditorRequest?
     @State private var problem: String?
     @State private var mergeSource: TrackingDefinition?
+    @State private var search = ""
 
     var body: some View {
+        let availableResults = filtered(active)
+        let archivedResults = filtered(archived)
         List {
             if kind == .activity || kind == .measurement { PrivateAccessButton() }
             if TrackingKind.selectableKinds.contains(kind) {
@@ -39,25 +43,29 @@ struct DefinitionCollection: View {
                 }
             }
             Section("Available") {
-                if archived.isEmpty && active.isEmpty {
+                if !query.isEmpty && availableResults.isEmpty {
+                    if archivedResults.isEmpty { ContentUnavailableView.search(text: query) }
+                } else if archived.isEmpty && active.isEmpty {
                     Text("Add \(kind.article) \(kind.rawValue) to use it when logging.")
                         .foregroundStyle(.secondary)
                 } else if active.isEmpty {
                     Text("Restore an archived item to use it again.")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(active, content: row)
-                        .onMove(perform: moveActive)
+                    // Reordering must use the full library order, not indices from search results.
+                    ForEach(availableResults, content: row)
+                        .onMove(perform: query.isEmpty ? moveActive : nil)
                 }
             }
 
-            if !archived.isEmpty {
+            if !archivedResults.isEmpty {
                 Section("Archived") {
-                    ForEach(archived, content: row)
+                    ForEach(archivedResults, content: row)
                 }
             }
         }
         .navigationTitle(kind.libraryTitle)
+        .searchable(text: $search, prompt: "Search \(kind.libraryTitle.lowercased())")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -68,7 +76,7 @@ struct DefinitionCollection: View {
                 }
             }
             #if os(iOS)
-            if active.count > 1 {
+            if active.count > 1 && query.isEmpty {
                 ToolbarItem(placement: .secondaryAction) {
                     EditButton()
                 }
@@ -76,7 +84,7 @@ struct DefinitionCollection: View {
             #endif
         }
         .sheet(item: $editor) { request in
-            DefinitionEditor(request: request)
+            DefinitionEditor(request: request, onSaved: onSaved)
         }
         .confirmationDialog("Keep which item for future logging?", isPresented: Binding(
             get: { mergeSource != nil }, set: { if !$0 { mergeSource = nil } }
@@ -101,6 +109,14 @@ struct DefinitionCollection: View {
         } message: {
             Text(problem ?? "")
         }
+    }
+
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func filtered(_ items: [TrackingDefinition]) -> [TrackingDefinition] {
+        let query = query
+        guard !query.isEmpty else { return items }
+        return items.filter { $0.name.localizedStandardContains(query) || $0.group.localizedStandardContains(query) }
     }
 
     private var items: [TrackingDefinition] { definitions.filter { $0.kind == kind } }
