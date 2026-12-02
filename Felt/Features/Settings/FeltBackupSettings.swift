@@ -53,7 +53,7 @@ struct FeltBackupSettings: View {
             } header: {
                 Text("Restore")
             } footer: {
-                Text("Restore adds missing entries and habits. An untouched library also gets its tracking settings from the backup. Recovered records can reappear on your other devices when iCloud Sync runs.")
+                Text("Restore adds missing entries, habits and log items needed by those habits. An untouched library also gets its tracking settings from the backup. Recovered records can reappear on your other devices when iCloud Sync runs.")
             }
             if working { ProgressView() }
         }
@@ -139,8 +139,17 @@ struct FeltBackupSettings: View {
                 guard try await authorizePrivateRecords(in: backup) else { return }
                 let result = try FeltStore.restoreBackup(backup, in: context)
                 clearRestore()
-                let added = "Added \(result.entries) journal entries, \(result.habits) habits and \(result.completions) habit completions."
-                message = result.restoredLibrary ? added + " Tracking settings restored." : added
+                var details = ["Added \(result.entries) journal entries, \(result.habits) habits and \(result.completions) habit completions."]
+                if result.restoredLibrary { details.append("Tracking settings restored.") }
+                if result.restoredLogItems > 0 { details.append("Restored \(result.restoredLogItems) linked log items.") }
+                if !result.goalsWithUnavailableLogItems.isEmpty {
+                    let goals = result.goalsWithUnavailableLogItems.map { goal in
+                        guard !goal.knownPublicItemNames.isEmpty else { return goal.name }
+                        return "\(goal.name) (\(goal.knownPublicItemNames.formatted(.list(type: .and))))"
+                    }
+                    details.append("In Grow, open Choose log items to review \(goals.formatted(.list(type: .and))).")
+                }
+                message = details.joined(separator: "\n\n")
             } catch { report(error) }
         }
     }

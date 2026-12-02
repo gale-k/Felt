@@ -45,6 +45,47 @@ final class FeltUITests: XCTestCase {
     }
 
     @MainActor
+    func testGoalCanReconnectAnUnavailableLogItem() {
+        let app = launchWithEmptyJournal()
+        let walking = starterID(.activity, 301)
+        let running = starterID(.activity, 302)
+        createGoal("Daily movement", linkedToWalking: walking, in: app)
+
+        // Archive the linked item so the goal editor offers a replacement.
+        activate(element("navigation.log", in: app))
+        let search = element("composer.search", in: app)
+        activate(search)
+        search.typeText("Walking")
+        search.typeText("\n")
+        let walkingTile = element("composer.activity.items.\(walking)", in: app)
+        XCTAssertTrue(walkingTile.waitForExistence(timeout: 8))
+        walkingTile.press(forDuration: 1.1)
+        activate(app.buttons["Edit Walking"].firstMatch)
+        let archive = app.switches["Archived"].firstMatch
+        reveal(archive, in: app)
+        archive.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        XCTAssertEqual(archive.value as? String, "1")
+        activate(element("tracking.definition.save", in: app))
+        activate(element("composer.close", in: app))
+
+        activate(app.buttons["Manage Daily movement"].firstMatch)
+        activate(app.buttons["Edit goal"].firstMatch)
+        activate(element("grow.chooseLogItems", in: app))
+        activate(element("grow.unavailableLogItem.\(walking)", in: app))
+        activate(app.buttons["Choose replacement"].firstMatch)
+        let findReplacement = app.searchFields["Find a log item"].firstMatch
+        activate(findReplacement)
+        findReplacement.typeText("Running")
+        activate(element("grow.logItem.\(running)", in: app))
+        activate(element("grow.finishLogItems", in: app))
+        activate(element("grow.saveGoal", in: app))
+
+        // Future logs now complete the goal from the replacement item.
+        saveActivity(running, in: app)
+        XCTAssertEqual(element("grow.goal", in: app).value as? String, "Completed from log")
+    }
+
+    @MainActor
     private func createGoal(_ name: String, linkedToWalking walking: String, untickIfLogged: Bool = false,
                             in app: XCUIApplication) {
         activate(element("navigation.grow", in: app))

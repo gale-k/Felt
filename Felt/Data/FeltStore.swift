@@ -536,11 +536,13 @@ enum FeltStore {
         }
     }
 
-    static func update(_ habit: Habit, name: String, logRule: HabitLogRule?, in context: ModelContext) throws {
+    static func update(_ habit: Habit, name: String, logRule: HabitLogRule?, continuations: [HabitLogReplacement] = [],
+                       in context: ModelContext) throws {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw FeltStoreError.emptyName }
         try commit(in: context) {
-            try applyHabitLogRule(logRule, to: habit.id, in: context)
+            // An explicit replacement follows only future observations. Its original selection stays in the rule.
+            try applyHabitLogRule(logRule, to: habit.id, continuations: continuations, in: context)
             habit.update(name: name)
         }
     }

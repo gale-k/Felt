@@ -50,6 +50,19 @@ struct TrackingSelection {
 
     func group(named name: String) -> TrackingGroup? { groups[name] }
 
+    /// Goals consume public observations. Use the same placement rules as Log
+    /// so an archived group or disabled catalogue placement is not a repair target.
+    static func goalItems(definitions: [TrackingDefinition], groups: [TrackingGroup],
+                          memberships: [ActivityGroupMembership], exclusions: [ActivityGroupExclusion],
+                          privacy: SensitiveJournalPolicy) -> [TrackingDefinition] {
+        let visible = definitions.filter { !$0.isArchived && !privacy.hides($0, unlocked: false) }
+        let grouped = TrackingKind.selectableKinds.flatMap { kind in
+            TrackingSelection(kind: kind, definitions: visible, groups: groups,
+                              memberships: memberships, exclusions: exclusions).available
+        }
+        return grouped + visible.filter { !TrackingKind.selectableKinds.contains($0.kind) }
+    }
+
     func color(for definition: TrackingDefinition) -> String {
         definition.colorHex.isEmpty ? (groups[definition.group]?.colorHex ?? "") : definition.colorHex
     }

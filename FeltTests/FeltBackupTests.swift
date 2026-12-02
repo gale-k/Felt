@@ -84,7 +84,8 @@ struct FeltBackupTests {
         let decoded = try FeltBackupFile.decode(bytes).open(password: nil)
         let target = try seededStore()
         let result = try FeltStore.restoreBackup(decoded, in: target.mainContext)
-        #expect(result.habits == 1 && result.completions == 1 && result.entries == 1)
+        #expect(result.habits == 1 && result.completions == 1 && result.entries == 1 && result.restoredLibrary)
+        #expect(result.goalsWithUnavailableLogItems.isEmpty)
 
         // Keep the manual record so corrections to the activity log can reveal it again.
         let restored = try FeltStore.makeBackup(in: target.mainContext)
@@ -94,6 +95,125 @@ struct FeltBackupTests {
         #expect(restoredHabit.untickLogItemIDs == [activity.id])
         #expect(restored.completions.first?.habitID == habit.id)
         #expect(restored.entries.first?.content.activities.map(\.id) == [activity.id])
+    }
+
+    @Test func mergeRecoversRequiredGoalItemsAndPreservesExistingContinuations() throws {
+        let source = try seededStore()
+        let context = source.mainContext
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let later = start.addingTimeInterval(86_400)
+        let calendar = try utcCalendar()
+        let current = try FeltStore.saveDefinition(.init(kind: .activity, name: "Instrument practice", group: "Music"), in: context)
+        let earlier = try FeltStore.saveDefinition(.init(kind: .activity, name: "Piano practice"), in: context)
+        let unrelated = try FeltStore.saveDefinition(.init(kind: .activity, name: "Record rehearsal"), in: context)
+        let positive = Habit(name: "Practise", createdAt: start)
+        let negative = Habit(name: "Day off practice", createdAt: start)
+        try FeltStore.insert(positive, logRule: .observations([current.id]), in: context)
+        try FeltStore.insert(negative, logRule: .untickWhenLogged([earlier.id]), in: context)
+        try FeltStore.toggleCompletion(for: negative, on: later, in: context, calendar: calendar)
+        try FeltStore.mergeForFutureLogging(earlier, into: current, at: start, in: context)
+        let backup = try FeltStore.makeBackup(in: context)
+
+        let destination = try seededStore()
+        let local = destination.mainContext
+        try FeltStore.saveEntry(.init(note: "Established journal"), in: local)
+        let result = try FeltStore.restoreBackup(backup, in: local)
+        #expect(!result.restoredLibrary && result.restoredLogItems == 1)
+        #expect(result.goalsWithUnavailableLogItems.isEmpty)
+        let definitions = try local.fetch(FetchDescriptor<TrackingDefinition>())
+        #expect(!definitions.contains { [earlier.id, unrelated.id].contains($0.id) })
+        let recovered = try #require(definitions.first { $0.id == current.id })
+        #expect(recovered.group.isEmpty)
+        let intents = try local.fetch(FetchDescriptor<FeltCloudRestoreIntent>())
+        #expect(intents.contains { $0.recordName == FeltCloudRecord.key("definition", current.id) })
+        let resumed = try local.fetch(FetchDescriptor<Habit>())
+        let restoredPositive = try #require(resumed.first { $0.id == positive.id })
+        let restoredNegative = try #require(resumed.first { $0.id == negative.id })
+        #expect(try progress(in: local, asOf: later).progress(for: restoredNegative).isCompleteToday)
+        try FeltStore.saveEntry(.init(occurredAt: later, timeZoneIdentifier: "UTC", activities: [recovered.activityObservation()]), in: local)
+        let afterLog = try progress(in: local, asOf: later)
+        #expect(afterLog.progress(for: restoredPositive).isCompleteToday)
+        #expect(afterLog.progress(for: restoredNegative).blockedToday)
+        #expect(try FeltStore.makeBackup(in: local).habits.first { $0.id == negative.id }?.continuations ==
+                backup.habits.first { $0.id == negative.id }?.continuations)
+        let repeated = try FeltStore.restoreBackup(backup, in: local)
+        #expect(repeated.habits == 0 && repeated.restoredLogItems == 0)
+    }
+
+    @Test func mergeReportsAmbiguousLinksAndAnExplicitReplacementStartsAtItsSave() throws {
+        let source = try seededStore()
+        let original = try FeltStore.saveDefinition(.init(kind: .activity, name: "Indoor rowing"), in: source.mainContext)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let cutoff = start.addingTimeInterval(86_400)
+        let calendar = try utcCalendar()
+        let positive = Habit(name: "Row today", createdAt: start)
+        let negative = Habit(name: "Rest today", createdAt: start)
+        try FeltStore.insert(positive, logRule: .observations([original.id]), in: source.mainContext)
+        try FeltStore.insert(negative, logRule: .untickWhenLogged([original.id]), in: source.mainContext)
+        try FeltStore.toggleCompletion(for: negative, on: start, in: source.mainContext, calendar: calendar)
+        try FeltStore.toggleCompletion(for: negative, on: cutoff, in: source.mainContext, calendar: calendar)
+        try FeltStore.saveEntry(.init(occurredAt: start, timeZoneIdentifier: "UTC", activities: [original.activityObservation()]),
+                                in: source.mainContext)
+
+        let destination = try seededStore()
+        let local = destination.mainContext
+        let existing = try FeltStore.saveDefinition(.init(kind: .activity, name: original.name), in: local)
+        let backup = try FeltStore.makeBackup(in: source.mainContext)
+        let restored = try FeltStore.restoreBackup(backup, in: local)
+        #expect(!restored.restoredLibrary && restored.restoredLogItems == 0)
+        #expect(Set(restored.goalsWithUnavailableLogItems.map(\.name)) == [positive.name, negative.name])
+        #expect(restored.goalsWithUnavailableLogItems.allSatisfy { $0.knownPublicItemNames == [original.name] })
+        let definitions = try local.fetch(FetchDescriptor<TrackingDefinition>())
+        #expect(definitions.filter { $0.name == original.name }.map(\.id) == [existing.id])
+        let imported = try FeltStore.makeBackup(in: local)
+        #expect(imported.habits.first { $0.id == positive.id }?.resolvedLogRule == .observations([original.id]))
+        #expect(imported.habits.first { $0.id == negative.id }?.resolvedLogRule == .untickWhenLogged([original.id]))
+        #expect(imported.habits.allSatisfy { $0.continuations == nil })
+        let goals = try local.fetch(FetchDescriptor<Habit>())
+        let restoredPositive = try #require(goals.first { $0.id == positive.id })
+        let restoredNegative = try #require(goals.first { $0.id == negative.id })
+
+        let replacement = HabitLogReplacement(selectedID: original.id, replacementID: existing.id, startsAt: cutoff)
+        try FeltStore.update(restoredPositive, name: positive.name, logRule: .observations([original.id]), continuations: [replacement], in: local)
+        try FeltStore.update(restoredNegative, name: negative.name, logRule: .untickWhenLogged([original.id]), continuations: [replacement], in: local)
+        let history = try progress(in: local, asOf: start)
+        #expect(history.progress(for: restoredPositive).loggedToday)
+        #expect(history.progress(for: restoredNegative).blockedToday)
+
+        // A same-name log from the destination on the day of the repair only counts after its instant.
+        let before = cutoff.addingTimeInterval(-1)
+        try FeltStore.saveEntry(.init(occurredAt: before, timeZoneIdentifier: "UTC", activities: [existing.activityObservation()]), in: local)
+        let beforeMatch = try progress(in: local, asOf: cutoff)
+        #expect(!beforeMatch.progress(for: restoredPositive).loggedToday)
+        #expect(beforeMatch.progress(for: restoredNegative).isCompleteToday)
+        try FeltStore.saveEntry(.init(occurredAt: cutoff, timeZoneIdentifier: "UTC", activities: [existing.activityObservation()]), in: local)
+        let afterMatch = try progress(in: local, asOf: cutoff)
+        #expect(afterMatch.progress(for: restoredPositive).loggedToday)
+        #expect(afterMatch.progress(for: restoredNegative).blockedToday)
+    }
+
+    @Test func mergeLeavesPrivateGoalDefinitionsInTheirOriginalLibrary() throws {
+        let source = try seededStore()
+        let context = source.mainContext
+        try FeltStore.saveGroup(.init(name: "Personal group"), kind: .activity, in: context)
+        let definitions = try context.fetch(FetchDescriptor<TrackingGroup>())
+        let group = try #require(definitions.first { $0.name == "Personal group" })
+        let item = try FeltStore.saveDefinition(.init(kind: .activity, name: "Personal activity", group: group.name), in: context)
+        let goal = Habit(name: "Earlier public goal")
+        try FeltStore.insert(goal, logRule: .observations([item.id]), in: context)
+        try FeltStore.saveGroup(group.content, kind: group.kind, editing: group,
+                                privacy: .init(sensitive: true, concealed: true), in: context)
+
+        let destination = try seededStore()
+        let local = destination.mainContext
+        try FeltStore.saveEntry(.init(note: "Established journal"), in: local)
+        let result = try FeltStore.restoreBackup(FeltStore.makeBackup(in: context), in: local)
+        #expect(result.restoredLogItems == 0 && result.goalsWithUnavailableLogItems.map(\.name) == [goal.name])
+        #expect(result.goalsWithUnavailableLogItems.first?.knownPublicItemNames.isEmpty == true)
+        let localDefinitions = try local.fetch(FetchDescriptor<TrackingDefinition>())
+        #expect(!localDefinitions.contains { $0.id == item.id })
+        let restored = try FeltStore.makeBackup(in: local)
+        #expect(restored.habits.first?.resolvedLogRule == .observations([item.id]))
     }
 
     @Test func restoredRecordsKeepExplicitRecoveryIntentAcrossReopen() throws {
@@ -158,5 +278,20 @@ struct FeltBackupTests {
         let store = try FeltStore.makeContainer(inMemory: true)
         try FeltStore.seedDefinitions(in: store.mainContext)
         return store
+    }
+
+    private func utcCalendar() throws -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        return calendar
+    }
+
+    private func progress(in context: ModelContext, asOf date: Date) throws -> HabitProgressIndex {
+        try HabitProgressIndex(completions: context.fetch(FetchDescriptor<HabitCompletion>()),
+                               links: context.fetch(FetchDescriptor<HabitLogLink>()),
+                               untickIDs: Set(context.fetch(FetchDescriptor<HabitLogUntick>()).map(\.habitID)),
+                               continuations: context.fetch(FetchDescriptor<HabitLogContinuation>()),
+                               entries: context.fetch(FetchDescriptor<JournalEntry>()), privacy: .init(),
+                               asOf: date, calendar: utcCalendar())
     }
 }

@@ -108,10 +108,17 @@ enum FeltBackupError: LocalizedError {
 
 extension FeltStore {
     struct BackupRestoreResult {
+        struct UnavailableGoal {
+            let name: String
+            let knownPublicItemNames: [String]
+        }
+
         var entries = 0
         var habits = 0
         var completions = 0
         var restoredLibrary = false
+        var restoredLogItems = 0
+        var goalsWithUnavailableLogItems: [UnavailableGoal] = []
     }
 
     static func makeBackup(in context: ModelContext, includesEntries: Bool = true) throws -> FeltBackup {
@@ -159,6 +166,9 @@ extension FeltStore {
         let habits = try context.fetch(FetchDescriptor<Habit>())
         let completions = try context.fetch(FetchDescriptor<HabitCompletion>())
         let priorIntents = Dictionary(grouping: try context.fetch(FetchDescriptor<FeltCloudRestoreIntent>()), by: \.recordName)
+        var habitIDs = Set(habits.map(\.id))
+        let newHabits = backup.habits.filter { habitIDs.insert($0.id).inserted }
+        let linkedHabits = newHabits.filter { $0.resolvedLogRule?.itemIDs != nil }
         var restoreLibrary = false
         if entries.isEmpty && habits.isEmpty && completions.isEmpty {
             let starter = try makeContainer(inMemory: true)
@@ -177,14 +187,37 @@ extension FeltStore {
                 context.insert(FeltCloudRestoreIntent(recordName: name))
             }
 
+            if !linkedHabits.isEmpty {
+                let sourceItems = availableGoalItems(in: backup.library)
+                if !restoreLibrary {
+                    let recovered = try restoreGoalDefinitions(for: linkedHabits, available: sourceItems,
+                                                               bindings: backup.library.bindings, in: context)
+                    for id in recovered { markRestored(FeltCloudRecord.key("definition", id)) }
+                    result.restoredLogItems = recovered.count
+                }
+                let usable = try availableGoalItemIDs(in: context)
+                let sourceNames = Dictionary(uniqueKeysWithValues: sourceItems.map { ($0.id, $0.name) })
+                result.goalsWithUnavailableLogItems = linkedHabits.compactMap { habit in
+                    let selected = Set(habit.resolvedLogRule?.itemIDs ?? [])
+                    let continued = HabitLogReplacement.normalized(habit.continuations ?? [], selectedIDs: selected)
+                    let missing = selected.filter { id in
+                        !usable.contains(id) && !continued.contains { $0.selectedID == id && usable.contains($0.replacementID) }
+                    }
+                    guard !missing.isEmpty else { return nil }
+                    // Only name items that were publicly loggable in the source library.
+                    let affected = missing.union(continued.filter { missing.contains($0.selectedID) }.map(\.replacementID))
+                    let names = Set(affected.compactMap { sourceNames[$0] }).sorted()
+                    return .init(name: habit.name, knownPublicItemNames: names)
+                }
+            }
+
             let entryIDs = Set(entries.map(\.id))
             for entry in backup.entries where !entryIDs.contains(entry.content.entryID) {
                 context.insert(try JournalEntry(restoring: entry.content, createdAt: entry.createdAt, modifiedAt: entry.modifiedAt))
                 markRestored(FeltCloudRecord.key("entry", entry.content.entryID))
                 result.entries += 1
             }
-            var habitIDs = Set(habits.map(\.id))
-            for habit in backup.habits where habitIDs.insert(habit.id).inserted {
+            for habit in newHabits {
                 context.insert(Habit(name: habit.name, symbol: habit.symbol, createdAt: habit.createdAt,
                                      id: habit.id, modifiedAt: habit.modifiedAt, isArchived: habit.isArchived))
                 if let rule = habit.resolvedLogRule {
@@ -209,6 +242,68 @@ extension FeltStore {
             try SensitiveJournalPolicy.load(in: context).sealExistingEntries(in: context)
             return result
         }
+    }
+
+    private static func restoreGoalDefinitions(for habits: [FeltBackup.SavedHabit], available: [TrackingDefinition],
+                                               bindings: [FeltBackup.Library.Binding], in context: ModelContext) throws -> [UUID] {
+        let linkedIDs = Set(habits.flatMap { habit -> [UUID] in
+            let selected = habit.resolvedLogRule?.itemIDs ?? []
+            let continued = HabitLogReplacement.normalized(habit.continuations ?? [], selectedIDs: Set(selected))
+            return selected + continued.map(\.replacementID)
+        })
+        var existing = try context.fetch(FetchDescriptor<TrackingDefinition>())
+        let missing = linkedIDs.subtracting(existing.map(\.id))
+        guard !missing.isEmpty else { return [] }
+
+        let destinationPrivacy = try SensitiveJournalPolicy.load(in: context)
+        let localBindings = Dictionary(grouping: try context.fetch(FetchDescriptor<TrackingCatalogueBinding>()), by: \.key)
+        let boundElsewhere = Set(bindings.compactMap { binding in
+            localBindings[binding.key, default: []].contains { $0.targetID != binding.target } ? binding.target : nil
+        })
+        var restored: [UUID] = []
+        for definition in available where missing.contains(definition.id) && !boundElsewhere.contains(definition.id) {
+            // A matching name is not identity. Let the user choose a replacement when
+            // there is a collision, including with an archived destination definition.
+            let name = StarterTrackingCatalogue.normalize(definition.name)
+            let peers = existing.filter { $0.kind == definition.kind }
+            guard !name.isEmpty, !peers.contains(where: { StarterTrackingCatalogue.normalize($0.name) == name }),
+                  !destinationPrivacy.hides(definition, unlocked: false) else { continue }
+            var content = definition.content
+            content.group = ""
+            let lastOrder = peers.map(\.sortOrder).max() ?? -1
+            content.sortOrder = lastOrder < .max ? lastOrder + 1 : lastOrder
+            let restoredDefinition = TrackingDefinition(id: definition.id, content: content)
+            context.insert(restoredDefinition)
+            existing.append(restoredDefinition)
+            restored.append(definition.id)
+        }
+        return restored
+    }
+
+    private static func availableGoalItems(in library: FeltBackup.Library) -> [TrackingDefinition] {
+        // Use the source library’s privacy and placement rules before adding or
+        // naming a backed-up item in a destination that keeps its own settings.
+        let groups = library.groups.map { TrackingGroup(id: $0.id, kind: $0.kind, content: $0.content) }
+        let definitions = library.definitions.map { TrackingDefinition(id: $0.id, content: $0.content) }
+        let bindings = library.bindings.map { TrackingCatalogueBinding(key: $0.key, targetID: $0.target) }
+        let memberships = library.memberships.map { ActivityGroupMembership(definitionID: $0.definition, groupID: $0.group) }
+        let exclusions = library.exclusions.map { ActivityGroupExclusion(definitionID: $0.definition, groupID: $0.group) }
+        let preferences = library.sensitiveGroups.map {
+            SensitiveGroupPreference(groupID: $0.group, isSensitive: $0.isSensitive, concealsLogging: $0.concealsLogging)
+        }
+        let privacy = SensitiveJournalPolicy(groups: groups, definitions: definitions, bindings: bindings,
+                                            memberships: memberships, preferences: preferences)
+        return TrackingSelection.goalItems(definitions: definitions, groups: groups, memberships: memberships,
+                                           exclusions: exclusions, privacy: privacy)
+    }
+
+    private static func availableGoalItemIDs(in context: ModelContext) throws -> Set<UUID> {
+        let items = try TrackingSelection.goalItems(definitions: context.fetch(FetchDescriptor<TrackingDefinition>()),
+                                                   groups: context.fetch(FetchDescriptor<TrackingGroup>()),
+                                                   memberships: context.fetch(FetchDescriptor<ActivityGroupMembership>()),
+                                                   exclusions: context.fetch(FetchDescriptor<ActivityGroupExclusion>()),
+                                                   privacy: SensitiveJournalPolicy.load(in: context))
+        return Set(items.map(\.id))
     }
 
     static func validateBackup(_ backup: FeltBackup) throws {

@@ -137,7 +137,8 @@ struct GrowView: View {
             Menu {
                 Button("Edit goal", systemImage: "pencil") {
                     let link = logLinks.first { $0.habitID == habit.id }
-                    editor = GoalEditorRequest(habit: habit, rule: link?.rule(unticksWhenLogged: progress.unticksWhenLogged))
+                    editor = GoalEditorRequest(habit: habit, rule: link?.rule(unticksWhenLogged: progress.unticksWhenLogged),
+                                               continuations: continuations.filter { $0.habitID == habit.id }.map(\.replacement))
                 }
                 Button("Archive", systemImage: "archivebox") { archive(true, habit: habit) }
             } label: {
