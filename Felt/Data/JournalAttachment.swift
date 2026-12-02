@@ -12,11 +12,15 @@ struct JournalAttachment: Codable, Equatable, Identifiable {
 
     static let byteLimit = 24 * 1024 * 1024
 
+    // The recorder and the final attachment check use the same entry budget.
+    static func remainingBytes(after items: [Self]?) -> Int {
+        byteLimit - (items ?? []).reduce(0) { $0 + $1.data.count }
+    }
+
     // File, voice and asynchronous photo imports share the same draft limit.
     func appended(to items: [Self]?) throws -> [Self] {
-        let existing = items ?? []
-        guard existing.reduce(0, { $0 + $1.data.count }) + data.count <= Self.byteLimit else { throw Failure.tooLarge }
-        return existing + [self]
+        guard data.count <= Self.remainingBytes(after: items) else { throw Failure.tooLarge }
+        return (items ?? []) + [self]
     }
 
     enum Failure: LocalizedError {

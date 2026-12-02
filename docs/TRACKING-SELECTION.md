@@ -22,7 +22,7 @@ The icon chooser offers themed collections, an **All Symbols** browser and searc
 
 Measurement shortcuts open inline sliders when the measurement has a bounded scale. **Enter value** opens precise input. Opening a scale leaves its value unset until it is moved or entered. **Add Measurement** exposes the rest of the library, including duration, unbounded values and configured units. Good sleep, Medium sleep and Bad sleep are independent activity choices. Sleep quality and duration can be recorded alongside them.
 
-**Writing and attachments** includes the quick note field, expanded editor, writing templates, photos from the library, file import and recorded voice notes. Manage custom templates in **Settings → Writing Templates**. Attachments are stored with the journal snapshot, with a 24 MB combined limit for each entry. The journal detail opens supported attachments in Quick Look. **Intensity and activity notes** adds detail to selected items.
+**Writing and attachments** includes the quick note field, expanded editor, writing templates, photos from the library, file import and recorded voice notes. Manage custom templates in **Settings → Writing Templates**. Attachments are stored with the journal snapshot, with a 24 MB combined limit for each entry. Felt checks how much space is left before starting a voice note. If the recording reaches its time limit, Felt stops and adds what you’ve recorded. The journal detail opens supported attachments in Quick Look. **Intensity and activity notes** adds detail to selected items.
 
 Date and time, tags, favourites, pins and an optional important-day label are available at the end of the same entry. Choose a suggested category or enter your own label. The label is stored with the entry.
 

@@ -1,8 +1,30 @@
 import AVFAudio
+import Combine
 import PhotosUI
 import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
+
+enum VoiceRecordingBudget {
+    private static let encoderBitsPerSecond = 32_000
+    static let sampleRate: Double = 24_000
+
+    static var encoderSettings: [String: Any] {
+        [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC), AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: encoderBitsPerSecond, AVEncoderBitRateStrategyKey: AVAudioBitRateStrategy_Constant
+        ]
+    }
+
+    // Leave room for the AAC packet table, the container header and bitrate
+    // variations. At least one second must fit before we ask for the microphone.
+    static func duration(remainingBytes: Int) -> TimeInterval? {
+        let containerReserve = 64 * 1_024
+        let bytesPerSecond = encoderBitsPerSecond / 8 * 3 / 2
+        guard remainingBytes >= containerReserve + bytesPerSecond else { return nil }
+        return TimeInterval((remainingBytes - containerReserve) / bytesPerSecond)
+    }
+}
 
 struct JournalAttachments: View {
     @Binding var items: [JournalAttachment]?
@@ -12,6 +34,8 @@ struct JournalAttachments: View {
     @State private var importing = false
     @State private var authorising = false
     @State private var recorder: AVAudioRecorder?
+    @State private var recorderEvents: VoiceRecorderEvents?
+    @State private var voiceStatus: String?
     @State private var error: String?
 
     var body: some View {
@@ -32,10 +56,16 @@ struct JournalAttachments: View {
                     }
                 }
                 .frame(minHeight: 44)
-                .disabled(authorising)
+                // A pending photo must settle before recording reserves the remaining space.
+                .disabled(authorising || photo != nil)
             }
             .buttonStyle(.borderless)
             if photo != nil { ProgressView("Adding photo…") }
+            if let voiceStatus {
+                Text(voiceStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             JournalAttachmentRows(items: items ?? [], previewsRequireUnlock: previewsRequireUnlock) { id in
                 items?.removeAll { $0.id == id }
             }
@@ -49,6 +79,16 @@ struct JournalAttachments: View {
             }
         }
         .onDisappear { stopRecording() }
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: RunLoop.main)) { notification in
+            guard recorder != nil,
+                  let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+            // Interrupted recordings have no recorder completion callback.
+            stopRecording(notice: "Recording was interrupted. Felt added the audio recorded so far.")
+        }
+        #endif
         .alert("Attachment couldn’t be added", isPresented: Binding(
             get: { error != nil }, set: { if !$0 { error = nil } }
         )) {
@@ -64,26 +104,40 @@ struct JournalAttachments: View {
 
     @MainActor
     private func startRecording() async {
+        guard !recording, photo == nil else { return }
+        voiceStatus = nil
+        guard let duration = VoiceRecordingBudget.duration(remainingBytes: JournalAttachment.remainingBytes(after: items)) else {
+            error = "There isn’t enough room for a voice note. Remove an attachment to make space."
+            return
+        }
         authorising = true
         // Keep the composer open while the permission prompt or recorder owns the input.
         recording = true
         defer { authorising = false }
-        guard await AVAudioApplication.requestRecordPermission() else {
+        let permission = await AVAudioApplication.requestRecordPermission()
+        guard recording else { return }
+        guard permission else {
             recording = false
             error = "Allow microphone access in System Settings to record a voice note."
             return
         }
-        guard recording else { return }
         let url = FileManager.default.temporaryDirectory.appending(path: "felt-voice-\(UUID()).m4a")
         do {
             #if os(iOS)
             try AVAudioSession.sharedInstance().setCategory(.record, mode: .default)
             try AVAudioSession.sharedInstance().setActive(true)
             #endif
-            let audio = try AVAudioRecorder(url: url, settings: [
-                AVFormatIDKey: Int(kAudioFormatMPEG4AAC), AVSampleRateKey: 24_000, AVNumberOfChannelsKey: 1
-            ])
-            guard audio.record() else { throw CocoaError(.fileWriteUnknown) }
+            let audio = try AVAudioRecorder(url: url, settings: VoiceRecordingBudget.encoderSettings)
+            let events = VoiceRecorderEvents { id, finished in
+                // The callback can arrive after Stop or after a new recording starts.
+                guard let recorder, ObjectIdentifier(recorder) == id else { return }
+                stopRecording(notice: finished
+                    ? "Voice note added. Felt stopped recording before the entry’s attachment limit."
+                    : "Recording was interrupted. Felt added the audio recorded so far.")
+            }
+            audio.delegate = events
+            guard audio.record(forDuration: duration) else { throw CocoaError(.fileWriteUnknown) }
+            recorderEvents = events
             recorder = audio
         } catch {
             try? FileManager.default.removeItem(at: url)
@@ -95,10 +149,12 @@ struct JournalAttachments: View {
         }
     }
 
-    private func stopRecording() {
+    private func stopRecording(notice: String? = nil) {
         recording = false
         guard let audio = recorder else { return }
         recorder = nil
+        audio.delegate = nil
+        recorderEvents = nil
         audio.stop()
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -107,9 +163,33 @@ struct JournalAttachments: View {
         do {
             let recorded = try JournalAttachment.file(at: audio.url)
             try append(JournalAttachment(fileName: "Voice note.m4a", type: UTType.mpeg4Audio.identifier, data: recorded.data))
+            voiceStatus = notice
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+/// AVAudioRecorder keeps its delegate weakly. Hand results back to the view on
+/// the main actor without keeping the recorder or SwiftUI state on the callback queue.
+@MainActor
+private final class VoiceRecorderEvents: NSObject, AVAudioRecorderDelegate {
+    private let finish: (ObjectIdentifier, Bool) -> Void
+
+    init(finish: @escaping (ObjectIdentifier, Bool) -> Void) {
+        self.finish = finish
+    }
+
+    nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+        report(ObjectIdentifier(recorder), finished: flag)
+    }
+
+    nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
+        report(ObjectIdentifier(recorder), finished: false)
+    }
+
+    private nonisolated func report(_ id: ObjectIdentifier, finished: Bool) {
+        Task { @MainActor [weak self] in self?.finish(id, finished) }
     }
 }
 
