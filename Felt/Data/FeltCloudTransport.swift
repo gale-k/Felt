@@ -29,8 +29,12 @@ struct FeltCloudTransport {
         let record: CKRecord
         let digest: String
         let version: Int
+        var name: String { record.recordID.recordName }
         var date: Date? { record.encryptedValues["editedAt"] as? Date }
-        var bytes: Int { (record["bytes"] as? NSNumber)?.intValue ?? 32 * 1024 * 1024 }
+        var downloadBytes: Int {
+            if digest == FeltCloudChange.deleted { return 0 }
+            return (record["bytes"] as? NSNumber)?.intValue ?? 32 * 1024 * 1024
+        }
     }
 
     struct Changes {
@@ -61,6 +65,8 @@ struct FeltCloudTransport {
     func requireAccount(_ expected: String) async throws {
         try Task.checkCancellation()
         guard try await account() == expected else { throw FeltCloudIssue.accountChanged }
+        // A sign-out or an explicit stop can cancel while CloudKit checks identity.
+        try Task.checkCancellation()
     }
 
     func changes(since token: CKServerChangeToken?, account: String) async throws -> Changes {
@@ -100,24 +106,26 @@ struct FeltCloudTransport {
         }
     }
 
-    func download(_ changes: [Remote]) async throws -> [String: FeltCloudRecord] {
+    /// The coordinator consumes this batch and releases its records before
+    /// requesting another. Tombstones need no CloudKit asset.
+    func downloadBatch(_ changes: [Remote]) async throws -> [String: FeltCloudRecord] {
         let live = changes.filter { $0.digest != FeltCloudChange.deleted }
+        guard !live.isEmpty else { return [:] }
+        try Task.checkCancellation()
+        let records = try await database.records(for: live.map { $0.record.recordID })
         var decoded: [String: FeltCloudRecord] = [:]
-        for batch in Self.batches(live, bytes: { $0.bytes }) {
+        for remote in live {
             try Task.checkCancellation()
-            let records = try await database.records(for: batch.map { $0.record.recordID })
-            for remote in batch {
-                let id = remote.record.recordID
-                guard let result = records[id] else { throw FeltCloudIssue.invalidRecord }
-                let record = try result.get()
-                guard try metadata(record).digest == remote.digest else { throw FeltCloudIssue.conflictingRecord }
-                guard let url = (record["payload"] as? CKAsset)?.fileURL else { throw FeltCloudIssue.invalidRecord }
-                let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
-                guard FeltCloudRecord.digest(bytes) == remote.digest,
-                      let row = try? JSONDecoder().decode(FeltCloudRecord.self, from: bytes),
-                      row.name == id.recordName, row.wireVersion == remote.version else { throw FeltCloudIssue.invalidRecord }
-                decoded[id.recordName] = row
-            }
+            let id = remote.record.recordID
+            guard let result = records[id] else { throw FeltCloudIssue.invalidRecord }
+            let record = try result.get()
+            guard try metadata(record).digest == remote.digest else { throw FeltCloudIssue.conflictingRecord }
+            guard let url = (record["payload"] as? CKAsset)?.fileURL else { throw FeltCloudIssue.invalidRecord }
+            let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
+            guard FeltCloudRecord.digest(bytes) == remote.digest,
+                  let row = try? JSONDecoder().decode(FeltCloudRecord.self, from: bytes),
+                  row.name == id.recordName, row.wireVersion == remote.version else { throw FeltCloudIssue.invalidRecord }
+            decoded[id.recordName] = row
         }
         return decoded
     }

@@ -68,6 +68,10 @@ enum FeltCloudRecord: Codable {
 
     static func isEntryName(_ name: String) -> Bool { name.hasPrefix("entry-") }
 
+    static func affectsPrivacy(_ name: String) -> Bool {
+        ["definition-", "group-", "binding-", "membership-", "privacy-"].contains { name.hasPrefix($0) }
+    }
+
     struct Snapshot {
         let record: FeltCloudRecord
         let bytes: Data
@@ -122,6 +126,21 @@ extension FeltCloudRecord.Snapshot {
     func isNewer(than other: Self) -> Bool {
         (record.editedAt ?? .distantPast, digest) > (other.record.editedAt ?? .distantPast, other.digest)
     }
+
+    // Sealing an existing entry can change its wire digest between batches.
+    // Compare the entire previous payload, including attachments and edit dates,
+    // so this exception cannot accept a concurrent journal edit.
+    func matchesBeforePrivacySeal(_ digest: String) throws -> Bool {
+        guard case .entry(let entry) = record, entry.content.isPrivate == true else { return false }
+        var content = entry.content
+        content.isPrivate = nil
+        if try Self(.entry(.init(content: content, createdAt: entry.createdAt, modifiedAt: entry.modifiedAt))).digest == digest {
+            return true
+        }
+        // Older records or imported backups can include an explicit false.
+        content.isPrivate = false
+        return try Self(.entry(.init(content: content, createdAt: entry.createdAt, modifiedAt: entry.modifiedAt))).digest == digest
+    }
 }
 
 /// A common version distinguishes a remote edit from one made on this device.
@@ -157,12 +176,30 @@ extension FeltStore {
         let name: String
         let before: String?
         let record: FeltCloudRecord?
+        let entryID: UUID?
+
+        init(name: String, before: String?, record: FeltCloudRecord?, entryID: UUID? = nil) {
+            self.name = name
+            self.before = before
+            self.record = record
+            // Live records carry their ID. A tombstone uses the known local ID
+            // since the logical CloudKit name contains only its hash.
+            if case .entry(let entry) = record { self.entryID = entry.content.entryID }
+            else { self.entryID = entryID }
+        }
     }
 
     // Fetch identities without dereferencing journal history. Only selected
     // groups will open and encode their attachment-bearing snapshots.
-    static func cloudEntryGroups(in context: ModelContext) throws -> [String: [JournalEntry]] {
-        Dictionary(grouping: try context.fetch(FetchDescriptor<JournalEntry>())) { FeltCloudRecord.key("entry", $0.id) }
+    static func cloudEntryGroups(in context: ModelContext, ids: [UUID]? = nil) throws -> [String: [JournalEntry]] {
+        let descriptor: FetchDescriptor<JournalEntry>
+        if let ids {
+            guard !ids.isEmpty else { return [:] }
+            descriptor = FetchDescriptor(predicate: #Predicate { ids.contains($0.id) })
+        } else {
+            descriptor = FetchDescriptor()
+        }
+        return Dictionary(grouping: try context.fetch(descriptor)) { FeltCloudRecord.key("entry", $0.id) }
     }
 
     static func cloudEntrySnapshot(_ entries: [JournalEntry], privacy: SensitiveJournalPolicy) throws -> FeltCloudRecord.Snapshot? {
@@ -184,22 +221,35 @@ extension FeltStore {
         let entriesOnly = changes.allSatisfy { FeltCloudRecord.isEntryName($0.name) }
         let current = entriesOnly ? [:] : try FeltCloudRecord.snapshots(makeBackup(in: context, includesEntries: false))
         let privacy = try SensitiveJournalPolicy.load(in: context)
-        let privacyKinds = ["definition-", "group-", "binding-", "membership-", "privacy-"]
-        let changesPrivacy = changes.contains { change in privacyKinds.contains { change.name.hasPrefix($0) } }
-        let local = try cloudModels(in: context)
+        let changesPrivacy = changes.contains { FeltCloudRecord.affectsPrivacy($0.name) }
+        let entryIDs = changes.compactMap(\.entryID)
+        guard entryIDs.count == entryNames.count else { throw FeltCloudIssue.invalidRecord }
+        let entries = try cloudEntryGroups(in: context, ids: entryIDs)
+        let local = entriesOnly ? [:] : try cloudLibraryModels(in: context)
         return try commit(in: context, changedEntryNames: entriesOnly ? entryNames : nil) {
             // Older clients may have hidden existing history without sealing it.
             // Keep that history protected before a download can remove its classification.
             if changesPrivacy { try privacy.sealExistingEntries(in: context) }
             var skipped: Set<String> = []
             for change in changes {
-                let matches = local[change.name, default: []]
-                let digest = if entryNames.contains(change.name) {
-                    try cloudEntrySnapshot(matches.compactMap { $0 as? JournalEntry }, privacy: privacy)?.digest
+                let matches: [any PersistentModel]
+                let isCurrent: Bool
+                if entryNames.contains(change.name) {
+                    let entryMatches = entries[change.name, default: []]
+                    matches = entryMatches
+                    let snapshot = try cloudEntrySnapshot(entryMatches, privacy: privacy)
+                    if snapshot?.digest == change.before {
+                        isCurrent = true
+                    } else if let snapshot, let before = change.before {
+                        isCurrent = try snapshot.matchesBeforePrivacySeal(before)
+                    } else {
+                        isCurrent = false
+                    }
                 } else {
-                    current[change.name]?.digest
+                    matches = local[change.name, default: []]
+                    isCurrent = current[change.name]?.digest == change.before
                 }
-                guard digest == change.before else {
+                guard isCurrent else {
                     skipped.insert(change.name)
                     continue
                 }
@@ -219,12 +269,11 @@ extension FeltStore {
         }
     }
 
-    private static func cloudModels(in context: ModelContext) throws -> [String: [any PersistentModel]] {
+    private static func cloudLibraryModels(in context: ModelContext) throws -> [String: [any PersistentModel]] {
         var index: [String: [any PersistentModel]] = [:]
         func collect<Model: PersistentModel>(_: Model.Type, named: (Model) -> String) throws {
             for row in try context.fetch(FetchDescriptor<Model>()) { index[named(row), default: []].append(row) }
         }
-        try collect(JournalEntry.self) { FeltCloudRecord.key("entry", $0.id) }
         try collect(Habit.self) { FeltCloudRecord.key("habit", $0.id) }
         try collect(HabitCompletion.self) { FeltCloudRecord.key("completion", $0.habitID, $0.dayKey) }
         try collect(TrackingDefinition.self) { FeltCloudRecord.key("definition", $0.id) }

@@ -14,6 +14,8 @@ Goal tests cover the current and best streak across date boundaries, duplicate l
 
 Reliability fixtures cover a download interrupted by a local deletion, stale editor snapshots, previously hidden entries after catalogue changes, recovery intent through a reopen, older habit payloads, targeted sync version refreshes, and dated goal links after tracking item merges. The measurement tests cover renamed series, revised scales and optional bounds. A simulator test compares the locked catalogue label before and after enabling a sensitive item.
 
+The persistence fixtures check competing draft editors, duplicate-safe save retries and stale saves. Backup fixtures cover original-ID recovery in an established library, same-name conflicts, and dated replacements for both goal rules. Cloud fixtures cover download batch limits and replay after privacy changes, concurrent edits and remote deletions. Voice fixtures encode synthetic AAC audio with a nearly full draft. The simulator exercises group privacy Cancel and Save, and reconnecting an unavailable log item from Grow.
+
 ## Commands
 
 ```sh

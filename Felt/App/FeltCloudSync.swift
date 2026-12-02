@@ -37,12 +37,21 @@ final class FeltCloudSync {
         let editedAt: Date?
         let bytes: Int
         let legacyDigest: String?
+        let entryID: UUID?
+        let hasSealedPrivacy: Bool
 
         init(_ snapshot: FeltCloudRecord.Snapshot) {
             digest = snapshot.digest
             editedAt = snapshot.record.editedAt
             bytes = snapshot.bytes.count
             legacyDigest = snapshot.legacyDigest
+            if case .entry(let entry) = snapshot.record {
+                entryID = entry.content.entryID
+                hasSealedPrivacy = entry.content.isPrivate == true
+            } else {
+                entryID = nil
+                hasSealedPrivacy = false
+            }
         }
     }
 
@@ -53,16 +62,24 @@ final class FeltCloudSync {
         let originalChangeTag: String?
     }
 
+    private struct DownloadedChange {
+        let change: FeltStore.CloudChange
+        let digest: String
+    }
+
     struct Checkpoint: Codable {
         let account: String
         var common: [String: String] = [:]
         var token: Data?
         var lastSync: Date?
 
-        /// Keep the previous cursor and common version for a skipped change so
-        /// replay can compare the latest local and server versions again.
-        mutating func finishPass(downloads: [String: String], skipped: Set<String>, nextToken: Data, at date: Date) -> Bool {
+        /// Store settled rows as they arrive. A failed row keeps its ancestor
+        /// and the cursor stays available for replay after an interruption.
+        mutating func recordDownloadBatch(_ downloads: [String: String], skipped: Set<String>) {
             for (name, digest) in downloads where !skipped.contains(name) { common[name] = digest }
+        }
+
+        mutating func finishPass(skipped: Set<String>, nextToken: Data, at date: Date) -> Bool {
             guard skipped.isEmpty else { return false }
             token = nextToken
             lastSync = date
@@ -183,7 +200,7 @@ final class FeltCloudSync {
         let names = Set(local.keys).union(checkpoint.common.keys).union(changes.records.keys)
         var writes: [PlannedWrite] = []
         var downloads: [FeltCloudTransport.Remote] = []
-        var downloadDigests: [String: String] = [:]
+        var conflictPrivacy: SensitiveJournalPolicy?
         let restoreIntents = Dictionary(try context.fetch(FetchDescriptor<FeltCloudRestoreIntent>()).map { ($0.recordName, $0) },
                                         uniquingKeysWith: { first, _ in first })
         let restoreIDs = restoreIntents.mapValues(\.persistentModelID)
@@ -200,6 +217,18 @@ final class FeltCloudSync {
                                                       remote: there, remoteDate: changed?.date,
                                                       common: common, starter: starterDigests?[name],
                                                       legacyLocalDigest: here?.legacyDigest)
+            if direction == .upload, let here, here.hasSealedPrivacy, let id = here.entryID,
+               let common, let changed, changed.digest != common {
+                // If an interrupted pull sealed this entry before receiving its
+                // edit or deletion, replay must recognise the same local version.
+                let privacy = try conflictPrivacy ?? SensitiveJournalPolicy.load(in: context)
+                conflictPrivacy = privacy
+                let entries = try FeltStore.cloudEntryGroups(in: context, ids: [id])
+                if let snapshot = try FeltStore.cloudEntrySnapshot(entries[name, default: []], privacy: privacy),
+                   try snapshot.matchesBeforePrivacySeal(common) {
+                    direction = .download
+                }
+            }
             var restoreTag: String?
             if let intent = restoreIntents[name], here != nil {
                 if there == FeltCloudChange.deleted {
@@ -221,7 +250,6 @@ final class FeltCloudSync {
             case .download:
                 guard let changed else { throw FeltCloudIssue.invalidRecord }
                 downloads.append(changed)
-                downloadDigests[name] = changed.digest
             }
         }
 
@@ -233,13 +261,8 @@ final class FeltCloudSync {
             }
         }
 
-        let downloaded = try await transport.download(downloads)
-        let imports = downloads.map { change in
-            let name = change.record.recordID.recordName
-            return FeltStore.CloudChange(name: name, before: local[name]?.digest, record: downloaded[name])
-        }
-        // Validate identity again after potentially long asset fetches and
-        // uploads. A new Apple Account must never receive the old journal.
+        // Send planned edits before applying changes that may alter their
+        // digests, and verify the account again at each download commit.
         try await transport.requireAccount(account)
         for batch in FeltCloudTransport.batches(writes, bytes: { $0.local?.bytes ?? 0 }) {
             let payloads = try prepareWrites(batch, in: context)
@@ -249,23 +272,45 @@ final class FeltCloudSync {
             for write in payloads { checkpoint.common[write.name] = write.digest }
             try writeCheckpoint(checkpoint, at: location)
         }
-        try await transport.requireAccount(account)
-        applyingCloud = true
-        defer { applyingCloud = false }
-        let skipped = try FeltStore.applyCloudChanges(imports, in: context)
-        if !imports.isEmpty {
-            let names = Set(imports.map(\.name))
-            invalidateVersions(for: names.allSatisfy(FeltCloudRecord.isEntryName) ? names : nil)
+        func applyBatch(_ imports: [DownloadedChange]) async throws -> Set<String> {
+            try await transport.requireAccount(account)
+            let skipped = try applyDownloads(imports.map(\.change), in: context)
+            checkpoint.recordDownloadBatch(Dictionary(uniqueKeysWithValues: imports.map { ($0.change.name, $0.digest) }),
+                                           skipped: skipped)
+            try writeCheckpoint(checkpoint, at: location)
+            return skipped
         }
-        let importedLegacyHabit = imports.contains { change in
-            guard let record = change.record, case .habit = record else { return false }
-            return record.wireVersion == 1
-        }
-        // Re-publish imported legacy habits in the format older writers cannot overwrite.
-        if !skipped.isEmpty || importedLegacyHabit { needsRetry = true }
 
+        let library = downloads.filter { !FeltCloudRecord.isEntryName($0.name) }
+        let entries = downloads.filter { FeltCloudRecord.isEntryName($0.name) }
+        var skipped: Set<String> = []
+        if !library.isEmpty {
+            // Apply the complete privacy policy before exposing journal media.
+            // The library has no journal attachments, and applying it once
+            // also avoids re-encoding the full goal history for every batch.
+            var libraryChanges: [DownloadedChange] = []
+            for batch in FeltCloudTransport.batches(library, bytes: { $0.downloadBytes }) {
+                libraryChanges += try await loadDownloadBatch(batch, transport: transport, local: local)
+            }
+            skipped = try await applyBatch(libraryChanges)
+        }
+        if !skipped.contains(where: FeltCloudRecord.affectsPrivacy) {
+            for batch in FeltCloudTransport.batches(entries, bytes: { $0.downloadBytes }) {
+                // The decoded attachments and the matching local models are
+                // released at the end of this iteration.
+                let imports = try await loadDownloadBatch(batch, transport: transport, local: local)
+                skipped.formUnion(try await applyBatch(imports))
+            }
+        } else {
+            // A concurrent classification edit leaves this pass without a
+            // fully reconciled policy. Replay its journal imports and intents.
+            skipped.formUnion(entries.map(\.name))
+        }
+        if !skipped.isEmpty { needsRetry = true }
+
+        try Task.checkCancellation()
         let nextToken = try NSKeyedArchiver.archivedData(withRootObject: changes.token, requiringSecureCoding: true)
-        let completed = checkpoint.finishPass(downloads: downloadDigests, skipped: skipped, nextToken: nextToken, at: .now)
+        let completed = checkpoint.finishPass(skipped: skipped, nextToken: nextToken, at: .now)
         try writeCheckpoint(checkpoint, at: location)
         if !restoreIDs.isEmpty {
             // A new restore may have replaced a marker while the server was
@@ -279,6 +324,37 @@ final class FeltCloudSync {
         }
         lastSync = checkpoint.lastSync
         return completed
+    }
+
+    private func loadDownloadBatch(_ batch: ArraySlice<FeltCloudTransport.Remote>, transport: FeltCloudTransport,
+                                   local: [String: LocalVersion]) async throws -> [DownloadedChange] {
+        let records = try await transport.downloadBatch(Array(batch))
+        return batch.map { remote in
+            let before = local[remote.name]
+            return DownloadedChange(change: .init(name: remote.name, before: before?.digest, record: records[remote.name],
+                                                  entryID: before?.entryID), digest: remote.digest)
+        }
+    }
+
+    private func applyDownloads(_ imports: [FeltStore.CloudChange], in context: ModelContext) throws -> Set<String> {
+        applyingCloud = true
+        defer { applyingCloud = false }
+        let skipped = try FeltStore.applyCloudChanges(imports, in: context)
+        let names = Set(imports.map(\.name)).subtracting(skipped)
+        if imports.contains(where: { FeltCloudRecord.affectsPrivacy($0.name) }) {
+            // Even a skipped classifier can seal previously protected history.
+            invalidateVersions(for: nil)
+        } else if !names.isEmpty {
+            invalidateVersions(for: names.allSatisfy(FeltCloudRecord.isEntryName) ? names : nil)
+        }
+        // Re-publish imported legacy habits in the format older writers cannot overwrite.
+        if imports.contains(where: { change in
+            guard !skipped.contains(change.name), let record = change.record, case .habit = record else { return false }
+            return record.wireVersion == 1
+        }) {
+            needsRetry = true
+        }
+        return skipped
     }
 
     private func prepareWrites(_ batch: ArraySlice<PlannedWrite>, in context: ModelContext) throws -> [FeltCloudTransport.Write] {

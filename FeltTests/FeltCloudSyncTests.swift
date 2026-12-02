@@ -92,10 +92,10 @@ struct FeltCloudSyncTests {
         var draft = entry.content
         draft.note = "Edited while iCloud was downloading"
         _ = try FeltStore.saveEntry(draft, replacing: entry.content, in: second.mainContext)
-        try FeltStore.applyCloudChanges([.init(name: name, before: previous, record: nil)], in: second.mainContext)
+        try FeltStore.applyCloudChanges([.init(name: name, before: previous, record: nil, entryID: entry.id)], in: second.mainContext)
         #expect(entry.note == draft.note)
         let current = try #require(snapshot(second)[name]).digest
-        try FeltStore.applyCloudChanges([.init(name: name, before: current, record: nil)], in: second.mainContext)
+        try FeltStore.applyCloudChanges([.init(name: name, before: current, record: nil, entryID: entry.id)], in: second.mainContext)
         #expect(try second.mainContext.fetchCount(FetchDescriptor<JournalEntry>()) == 0)
     }
 
@@ -121,19 +121,30 @@ struct FeltCloudSyncTests {
         let retryDate = previousSync.addingTimeInterval(10)
         var checkpoint = FeltCloudSync.Checkpoint(account: "test", common: [name: original.digest],
                                                   token: previousToken, lastSync: previousSync)
-        let downloadDigests = [name: edited.digest, otherName: independent.digest]
         #expect(FeltCloudChange.direction(local: original.digest, localDate: original.record.editedAt,
                                          remote: edited.digest, remoteDate: edited.record.editedAt,
                                          common: checkpoint.common[name], starter: nil) == .download)
 
+        // A media batch can commit and save its ancestor before the rest of the pull.
+        let independentlySkipped = try FeltStore.applyCloudChanges([
+            .init(name: otherName, before: nil, record: independent.record)
+        ], in: local.mainContext)
+        checkpoint.recordDownloadBatch([otherName: independent.digest], skipped: independentlySkipped)
+        checkpoint = try JSONDecoder().decode(FeltCloudSync.Checkpoint.self, from: JSONEncoder().encode(checkpoint))
+        #expect(checkpoint.token == previousToken && checkpoint.lastSync == previousSync)
+        #expect(checkpoint.common[otherName] == independent.digest)
+        #expect(FeltCloudChange.direction(local: independent.digest, localDate: independent.record.editedAt,
+                                         remote: independent.digest, remoteDate: independent.record.editedAt,
+                                         common: checkpoint.common[otherName], starter: nil) == .settled)
+
         // A local deletion committed after planning invalidates only its own downloaded row.
         try FeltStore.delete(entry, in: local.mainContext)
         let skipped = try FeltStore.applyCloudChanges([
-            .init(name: name, before: original.digest, record: edited.record),
-            .init(name: otherName, before: nil, record: independent.record)
+            .init(name: name, before: original.digest, record: edited.record)
         ], in: local.mainContext)
         #expect(skipped == [name])
-        let firstCompleted = checkpoint.finishPass(downloads: downloadDigests, skipped: skipped, nextToken: nextToken, at: retryDate)
+        checkpoint.recordDownloadBatch([name: edited.digest], skipped: skipped)
+        let firstCompleted = checkpoint.finishPass(skipped: skipped, nextToken: nextToken, at: retryDate)
         #expect(!firstCompleted)
         #expect(checkpoint.token == previousToken && checkpoint.lastSync == previousSync)
         #expect(checkpoint.common[name] == original.digest && checkpoint.common[otherName] == independent.digest)
@@ -144,11 +155,69 @@ struct FeltCloudSyncTests {
         #expect(FeltCloudChange.direction(local: nil, localDate: nil, remote: edited.digest,
                                          remoteDate: edited.record.editedAt, common: checkpoint.common[name], starter: nil) == .download)
         let retrySkipped = try FeltStore.applyCloudChanges([.init(name: name, before: nil, record: edited.record)], in: local.mainContext)
-        let retryCompleted = checkpoint.finishPass(downloads: [name: edited.digest], skipped: retrySkipped,
-                                                   nextToken: nextToken, at: retryDate)
+        checkpoint.recordDownloadBatch([name: edited.digest], skipped: retrySkipped)
+        let retryCompleted = checkpoint.finishPass(skipped: retrySkipped, nextToken: nextToken, at: retryDate)
         #expect(retryCompleted && checkpoint.token == nextToken && checkpoint.lastSync == retryDate)
         #expect(checkpoint.common[name] == edited.digest)
         #expect(try snapshot(local)[name]?.digest == edited.digest)
+    }
+
+    @Test func privacyBatchDoesNotMaskLaterJournalEditsOrResurrectTombstones() throws {
+        let store = try seededStore()
+        let context = store.mainContext
+        let group = TrackingGroup(kind: .activity, content: .init(name: "Private fixtures"))
+        context.insert(group)
+        let action = try FeltStore.saveDefinition(.init(kind: .activity, name: "Fixture", group: group.name), in: context)
+        let media = JournalAttachment(fileName: "sample.txt", type: "public.plain-text", data: Data("media".utf8))
+        let deleted = try FeltStore.saveEntry(.init(note: "Deleted remotely", activities: [action.activityObservation()],
+                                                   attachments: [media]), in: context)
+        let edited = try FeltStore.saveEntry(.init(note: "Edited locally", activities: [action.activityObservation()]), in: context)
+        let deletedID = deleted.id
+        let editedID = edited.id
+        let deletedName = FeltCloudRecord.key("entry", deletedID)
+        let editedName = FeltCloudRecord.key("entry", editedID)
+        let originals = try snapshot(store)
+        let deletedBefore = try #require(originals[deletedName])
+        let editedBefore = try #require(originals[editedName])
+
+        let rule = FeltCloudRecord.privacy(.init(group: group.id, isSensitive: true, concealsLogging: false))
+        #expect(FeltCloudRecord.affectsPrivacy(rule.name))
+        #expect(try FeltStore.applyCloudChanges([.init(name: rule.name, before: nil, record: rule)], in: context).isEmpty)
+        #expect(deleted.content.isPrivate == true)
+        let sealedSnapshots = try snapshot(store)
+        let sealed = try #require(sealedSnapshots[deletedName])
+        #expect(sealed.digest != deletedBefore.digest)
+        #expect(try sealed.matchesBeforePrivacySeal(deletedBefore.digest))
+
+        var localEdit = edited.content
+        localEdit.note = "Edit made while the next batch was downloading"
+        try FeltStore.saveEntry(localEdit, replacing: edited.content, in: context)
+        let skipped = try FeltStore.applyCloudChanges([
+            .init(name: deletedName, before: deletedBefore.digest, record: nil, entryID: deletedID),
+            .init(name: editedName, before: editedBefore.digest, record: nil, entryID: editedID)
+        ], in: context)
+        #expect(skipped == [editedName])
+        #expect(try context.fetchCount(FetchDescriptor<JournalEntry>()) == 1)
+        #expect(edited.content == localEdit)
+
+        // Journal assets that arrive after their privacy batch are protected
+        // even if an older writer did not include an explicit private flag.
+        let remote = EntryContent(note: "Protected before display", activities: [action.activityObservation()], attachments: [media])
+        let record = FeltCloudRecord.entry(.init(content: remote, createdAt: .now, modifiedAt: .now))
+        #expect(try FeltStore.applyCloudChanges([.init(name: record.name, before: nil, record: record)], in: context).isEmpty)
+        let rows = try context.fetch(FetchDescriptor<JournalEntry>())
+        let incoming = try #require(rows.first { $0.id == remote.entryID })
+        #expect(incoming.content.isPrivate == true && incoming.content.attachments == [media])
+    }
+
+    @Test func downloadBatchesLimitAssetBytesAndRecordCount() {
+        let mib = 1024 * 1024
+        // A single entry can exceed the batch budget after base64 encoding.
+        // It remains readable in a batch of its own, even on a first pull.
+        let estimates = [20 * mib, 20 * mib, 33 * mib] + Array(repeating: mib, count: 40)
+        let batches = FeltCloudTransport.batches(estimates, bytes: { $0 })
+        #expect(batches.map(\.count) == [1, 1, 1, 32, 8])
+        #expect(FeltCloudTransport.batches(Array(repeating: 0, count: 73), bytes: { $0 }).map(\.count) == [36, 36, 1])
     }
 
     @Test func anOpenEditorCannotReplaceAnIncomingEditOrRecreateADeletedEntry() throws {
