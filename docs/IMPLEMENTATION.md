@@ -4,7 +4,7 @@
 
 | Area | Status | Current scope and remaining work |
 | --- | --- | --- |
-| Foundation and visual identity | Implemented and verified | Shared native iPhone, iPad and macOS target, versioned local SwiftData store, original app icon, accessible mood labels, adaptive navigation and reusable design components. |
+| Foundation and visual identity | Implemented and verified | Shared native iPhone, iPad and macOS target, versioned local SwiftData store, cream heart on a lavender app icon, accessible mood labels, adaptive navigation and reusable design components. |
 | Today | Partially implemented | Mood and quick-entry actions, direct editing of today’s check-in and entries, recent journal, daily summary, journal streak and daily goal progress. Summary cards can be hidden and reordered. Health, important days and media actions come with their features. |
 | Mood, emotion and activity definitions | Partially implemented | Versioned starter catalogue, optional group previews and partial import, individual activity visibility per suggested group, editable labels, colours and groups, themed symbol and emoji collections for tracking icons, favourites, reordering and archive or restore. The starter upgrade consolidates the legacy travel and weather sections and removes their redundant Places placements while retaining historical observations. Duplicate definitions can also be merged in Settings. See the [Daylio audit](DAYLIO_PARITY.md) for inventory and verification gaps. |
 | Measurement definitions | Partially implemented | Optional numeric bounds, step, unit, slider and stepper. Duration presets use hours or minutes. Categorical and boolean measurement types, structured durations, endpoint labels and input preferences are open. |
