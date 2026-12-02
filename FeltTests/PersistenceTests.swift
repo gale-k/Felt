@@ -73,40 +73,73 @@ struct PersistenceTests {
         #expect(!policy.allows(entry.preview.content, on: .sharedReport, readable: entry.preview.isReadable))
     }
 
-    @Test func draftRetrySavesOneEntryWithTheSameIdentity() throws {
+    @Test func draftRetryIsIdempotentAndAnOlderCopyCannotOverwriteACommittedEdit() throws {
         let container = try FeltStore.makeContainer(inMemory: true)
         let context = container.mainContext
         var draft = EntryContent(note: "Some thoughts")
-        try FeltStore.saveEntry(draft, in: context)
-        draft.note = "Some more thoughts"
-        try FeltStore.saveEntry(draft, in: context)
+        let first = try FeltStore.saveEntry(draft, in: context)
+        let committedAt = first.modifiedAt
+        let retried = try FeltStore.saveEntry(draft, in: context)
+        #expect(retried.id == first.id && retried.modifiedAt == committedAt)
+
+        var edit = draft
+        edit.note = "An edit made elsewhere"
+        edit.isPrivate = true
+        try FeltStore.saveEntry(edit, replacing: draft, in: context)
+        draft.note = "A stale copy with new text"
+        #expect(throws: FeltStoreError.entryChanged) { try FeltStore.saveEntry(draft, in: context) }
         let saved = try context.fetch(FetchDescriptor<JournalEntry>())
         #expect(saved.map(\.id) == [draft.entryID])
-        #expect(saved.first?.note == "Some more thoughts")
+        #expect(saved.first?.note == edit.note)
+
+        // An explicit separate save preserves both notes and the stricter privacy classification.
+        let copy = try FeltStore.saveConflictingDraftAsSeparateEntry(draft, in: context, privacy: .init())
+        #expect(copy.id != draft.entryID && copy.note == draft.note && copy.content.isPrivate == true)
+        #expect(first.note == edit.note)
     }
 
     @Test func draftCanBeRestoredReplacedAndRemovedFromDisk() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         let url = directory.appending(path: "draft.json")
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let firstEditor = UUID()
+        let secondEditor = UUID()
+        defer {
+            FeltStore.releaseDraft(for: firstEditor)
+            FeltStore.releaseDraft(for: secondEditor)
+            try? FileManager.default.removeItem(at: directory)
+        }
 
         #expect(try FeltStore.loadDraft(at: url) == nil)
         var draft = EntryContent(note: "An unfinished thought")
-        try FeltStore.saveDraft(draft, ownedBy: draft.entryID, at: url)
+        try FeltStore.saveDraft(draft, entryID: draft.entryID, editorID: firstEditor, at: url)
         #expect(try FeltStore.loadDraft(at: url) == draft)
 
         draft.note = "The thought continued"
-        try FeltStore.saveDraft(draft, ownedBy: draft.entryID, at: url)
+        try FeltStore.saveDraft(draft, entryID: draft.entryID, editorID: firstEditor, at: url)
         #expect(try FeltStore.loadDraft(at: url) == draft)
         let competingDraft = EntryContent(note: "From a different window")
         #expect(throws: FeltStoreError.draftOccupied) {
-            try FeltStore.saveDraft(competingDraft, ownedBy: competingDraft.entryID, at: url)
+            try FeltStore.saveDraft(competingDraft, entryID: competingDraft.entryID, editorID: secondEditor, at: url)
         }
-        try FeltStore.saveDraft(nil, ownedBy: competingDraft.entryID, at: url)
+        #expect(throws: FeltStoreError.draftOccupied) {
+            try FeltStore.claimDraft(entryID: draft.entryID, for: secondEditor, at: url)
+        }
+        try FeltStore.saveDraft(nil, entryID: draft.entryID, editorID: secondEditor, at: url)
         #expect(try FeltStore.loadDraft(at: url) == draft)
-        try FeltStore.saveDraft(nil, ownedBy: draft.entryID, at: url)
-        try FeltStore.saveDraft(nil, ownedBy: draft.entryID, at: url)
+
+        // Reopening after the first editor closes recovers its latest version.
+        FeltStore.releaseDraft(for: firstEditor)
+        #expect(throws: FeltStoreError.draftOccupied) {
+            try FeltStore.saveDraft(draft, entryID: draft.entryID, editorID: firstEditor, at: url)
+        }
+        let resumed = try FeltStore.claimDraft(entryID: draft.entryID, for: secondEditor, at: url)
+        #expect(resumed == draft)
+        try FeltStore.saveDraft(nil, entryID: draft.entryID, editorID: secondEditor, at: url)
+        try FeltStore.saveDraft(nil, entryID: draft.entryID, editorID: secondEditor, at: url)
         #expect(try FeltStore.loadDraft(at: url) == nil)
+        #expect(throws: FeltStoreError.draftChanged) {
+            try FeltStore.claimDraft(entryID: draft.entryID, for: secondEditor, at: url)
+        }
     }
 
     @Test func seedingAgainPreservesEditableAndArchivedDefaults() throws {

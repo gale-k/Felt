@@ -96,6 +96,7 @@ struct EntryComposer: View {
     @State private var triedDraftLoad = false
     @State private var committed = false
     @State private var failedToSaveDraft = false
+    @State private var draftSaveConflict = false
     @State private var problem: String?
 
     init(request: EntryComposerRequest) {
@@ -144,7 +145,7 @@ struct EntryComposer: View {
                         .accessibilityIdentifier("composer.close")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save", action: save)
+                    Button("Save") { save() }
                         .buttonStyle(.borderedProminent)
                         .disabled(!canSave || committed || recording)
                         .accessibilityIdentifier("composer.save")
@@ -180,7 +181,11 @@ struct EntryComposer: View {
                 get: { problem != nil },
                 set: { if !$0 { problem = nil } }
             )) {
-                Button("OK", role: .cancel) {
+                if draftSaveConflict {
+                    Button("Save as Separate Entry") { save(asSeparateEntry: true) }
+                }
+                Button(draftSaveConflict ? "Keep Editing" : "OK", role: .cancel) {
+                    draftSaveConflict = false
                     if committed { dismiss() }
                 }
             } message: {
@@ -206,6 +211,7 @@ struct EntryComposer: View {
             .onChange(of: tagsText) { _, value in content.tags = Self.tags(in: value) }
         }
         .modifier(PrivateScreenCover())
+        .onDisappear { FeltStore.releaseDraft(for: request.id) }
         #if os(macOS)
         .frame(minWidth: 550, minHeight: 590)
         #endif
@@ -800,32 +806,42 @@ struct EntryComposer: View {
     }
 
     private func resumeDraft() {
-        guard let draft = pendingDraft else { return }
+        guard let pending = pendingDraft else { return }
         pendingDraft = nil
-        content = draft
-        scrollRequest = "mood"
-        tagsText = draft.tags.joined(separator: ", ")
-        showsWriting = !draft.note.isEmpty || !draft.title.isEmpty || draft.attachments?.isEmpty == false
-        showsMeasurements = !draft.measurements.isEmpty
-        canWriteDraft = true
+        do {
+            // Re-read when claiming so a prompt left open in another window
+            // cannot load an older copy of the draft after the owner closes.
+            let draft = try FeltStore.claimDraft(entryID: pending.entryID, for: request.id)
+            content = draft
+            scrollRequest = "mood"
+            tagsText = draft.tags.joined(separator: ", ")
+            showsWriting = !draft.note.isEmpty || !draft.title.isEmpty || draft.attachments?.isEmpty == false
+            showsMeasurements = !draft.measurements.isEmpty
+            canWriteDraft = true
+        } catch {
+            problem = error.localizedDescription
+        }
     }
 
     private func discardDraft() {
         guard let draft = pendingDraft else { return }
         pendingDraft = nil
         do {
-            try FeltStore.saveDraft(nil, ownedBy: draft.entryID)
+            let latest = try FeltStore.claimDraft(entryID: draft.entryID, for: request.id)
+            guard latest == draft else { throw FeltStoreError.draftChanged }
+            try FeltStore.saveDraft(nil, entryID: draft.entryID, editorID: request.id)
             canWriteDraft = true
             storeDraft()
         } catch {
-            problem = "Felt couldn’t remove the draft. You can still save this entry."
+            FeltStore.releaseDraft(for: request.id)
+            problem = (error as? FeltStoreError)?.errorDescription ?? "Felt couldn’t remove the draft. You can still save this entry."
         }
     }
 
     private func storeDraft() {
         guard canWriteDraft, !committed, !request.isEditing else { return }
         do {
-            try FeltStore.saveDraft(content.hasContent ? content : nil, ownedBy: content.entryID)
+            try FeltStore.saveDraft(content.hasContent ? content : nil, entryID: content.entryID, editorID: request.id)
             failedToSaveDraft = false
         } catch FeltStoreError.draftOccupied {
             canWriteDraft = false
@@ -855,21 +871,29 @@ struct EntryComposer: View {
         }
     }
 
-    private func save() {
+    private func save(asSeparateEntry: Bool = false) {
         guard canSave, !committed, !recording else { return }
+        draftSaveConflict = false
         do {
             var updated = content
             updated.tags = Self.tags(in: tagsText)
-            let original = request.isEditing ? request.content : nil
-            _ = try FeltStore.saveEntry(updated, replacing: original, in: context, privacy: privacy)
+            if asSeparateEntry {
+                try FeltStore.saveConflictingDraftAsSeparateEntry(updated, in: context, privacy: privacy)
+            } else {
+                let original = request.isEditing ? request.content : nil
+                try FeltStore.saveEntry(updated, replacing: original, in: context, privacy: privacy)
+            }
             committed = true
+        } catch FeltStoreError.entryChanged where !request.isEditing && !asSeparateEntry {
+            draftSaveConflict = true
+            problem = "An entry with this draft’s identity is already saved. You can keep editing or save this draft as a separate entry."
+            return
         } catch {
             problem = (error as? LocalizedError)?.errorDescription ?? "Felt couldn’t save your entry. Your changes are still here."
             return
         }
         do {
-            // A recovered draft carries its original entry ID, so this retry can never create a second entry.
-            if canWriteDraft { try FeltStore.saveDraft(nil, ownedBy: content.entryID) }
+            if canWriteDraft { try FeltStore.saveDraft(nil, entryID: content.entryID, editorID: request.id) }
             dismiss()
         } catch {
             problem = "Your entry is saved. Felt couldn’t remove its draft."

@@ -93,6 +93,7 @@ enum FeltStoreError: LocalizedError, Equatable {
     case emptyHabitLogRule
     case unsupportedDraft
     case draftOccupied
+    case draftChanged
 
     var errorDescription: String? {
         switch self {
@@ -109,7 +110,8 @@ enum FeltStoreError: LocalizedError, Equatable {
         case .unscheduledDay: "This habit was not scheduled for that day."
         case .emptyHabitLogRule: "Choose at least one log item."
         case .unsupportedDraft: "This draft was created by a different version of Felt."
-        case .draftOccupied: "Another unfinished entry is already saved on this device."
+        case .draftOccupied: "Another Felt window has this draft. You can still save a separate entry here."
+        case .draftChanged: "The draft changed while this window was open. Reopen Log to see the current draft."
         }
     }
 }
@@ -380,24 +382,28 @@ enum FeltStore {
         let match = try context.fetch(
             FetchDescriptor<JournalEntry>(predicate: #Predicate { $0.id == id })
         ).first
-        if let match, !match.historyIsReadable { throw FeltStoreError.unreadableHistory }
-        let current = match?.content
+        let snapshot = match?.fullSnapshot
+        if snapshot?.isReadable == false { throw FeltStoreError.unreadableHistory }
+        let current = snapshot?.content
+        var revised = content
+        // A private entry stays protected even if its tracking group changes.
+        if current?.isPrivate == true || privacy?.containsSensitiveContent(content) == true {
+            revised.isPrivate = true
+        }
         if let original {
             // A cloud update can preserve the timestamp. Compare the snapshot
             // opened by the editor and require the original row to still exist.
             guard let current else { throw FeltStoreError.entryDeleted }
             guard current == original else { throw FeltStoreError.entryChanged }
+        } else if let match {
+            // A retry after an interrupted save may recognise the same data and
+            // clear its draft, but it must never replace a saved journal entry.
+            guard current == revised else { throw FeltStoreError.entryChanged }
+            return match
         }
 
         return try commit(in: context, changedEntryNames: [FeltCloudRecord.key("entry", id)]) {
-            // A recovered new draft keeps its ID when retrying an interrupted save.
             let entry = match ?? JournalEntry(id: id)
-            var revised = content
-            // A private entry stays protected across edits, even if the
-            // original tracking group is later moved or reclassified.
-            if current?.isPrivate == true || privacy?.containsSensitiveContent(content) == true {
-                revised.isPrivate = true
-            }
             try entry.apply(revised)
             if match == nil { context.insert(entry) }
             return entry
@@ -406,6 +412,21 @@ enum FeltStore {
 
     static func delete(_ entry: JournalEntry, in context: ModelContext) throws {
         try commit(in: context, changedEntryNames: [FeltCloudRecord.key("entry", entry.id)]) { context.delete(entry) }
+    }
+
+    @discardableResult
+    static func saveConflictingDraftAsSeparateEntry(
+        _ draft: EntryContent, in context: ModelContext, privacy: SensitiveJournalPolicy
+    ) throws -> JournalEntry {
+        let id = draft.entryID
+        let previous = try context.fetch(FetchDescriptor<JournalEntry>(predicate: #Predicate { $0.id == id })).first?.preview
+        var copy = draft
+        copy.entryID = UUID()
+        // A newer saved version may have been made private after the draft was written.
+        if let previous, !previous.isReadable || privacy.containsSensitiveContent(previous.content) {
+            copy.isPrivate = true
+        }
+        return try saveEntry(copy, in: context, privacy: privacy)
     }
 
     @discardableResult

@@ -6,6 +6,10 @@ private struct EntryDraft: Codable {
 }
 
 extension FeltStore {
+    // Only one editor can write the device draft. The lease is process-local so
+    // an interrupted session never prevents the next launch from recovering it.
+    private static var draftEditorID: UUID?
+
     // A separate file keeps a single-device draft out of the synced journal
     // schema. Atomic replacement leaves either the previous or the latest draft.
     static func loadDraft(at location: URL? = nil) throws -> EntryContent? {
@@ -24,13 +28,30 @@ extension FeltStore {
         return draft.content
     }
 
-    static func saveDraft(_ content: EntryContent?, ownedBy entryID: UUID, at location: URL? = nil) throws {
-        // A second window must never overwrite or clear the first window's draft.
-        if let saved = try loadDraft(at: location), saved.entryID != entryID {
-            if content == nil { return }
-            throw FeltStoreError.draftOccupied
+    static func claimDraft(entryID: UUID, for editorID: UUID, at location: URL? = nil) throws -> EntryContent {
+        guard draftEditorID == nil || draftEditorID == editorID else { throw FeltStoreError.draftOccupied }
+        guard let saved = try loadDraft(at: location), saved.entryID == entryID else { throw FeltStoreError.draftChanged }
+        draftEditorID = editorID
+        return saved
+    }
+
+    static func releaseDraft(for editorID: UUID) {
+        if draftEditorID == editorID { draftEditorID = nil }
+    }
+
+    static func saveDraft(_ content: EntryContent?, entryID: UUID, editorID: UUID, at location: URL? = nil) throws {
+        let saved = try loadDraft(at: location)
+        if content == nil {
+            // An editor closing or clearing a different draft cannot touch this one.
+            guard draftEditorID == editorID, saved?.entryID == entryID else { return }
+        } else if let saved {
+            // A persisted draft can be edited only after claiming its latest revision.
+            guard draftEditorID == editorID, saved.entryID == entryID else { throw FeltStoreError.draftOccupied }
+        } else {
+            guard draftEditorID == nil || draftEditorID == editorID else { throw FeltStoreError.draftOccupied }
         }
         try replaceDraft(with: content, at: location)
+        if content != nil { draftEditorID = editorID }
     }
 
     private static func replaceDraft(with content: EntryContent?, at location: URL?) throws {
